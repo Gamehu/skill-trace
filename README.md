@@ -6,7 +6,7 @@
 
 **Replay every skill your coding agent runs: what you asked, what you decided, and what it delivered.**
 
-A local, read-only dashboard for **Claude Code**, **Codex**, and **OpenCode** skills and runs.
+A local, read-only dashboard for **Claude Code**, **Codex**, **OpenCode**, and **Pi** skills and runs.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-ff6a3d.svg)](LICENSE)
 ![Node 20.19+](https://img.shields.io/badge/node-%E2%89%A520.19-3dd6a3.svg)
@@ -82,7 +82,7 @@ The **Skills** view lists your own, project, plugin and built-in skills with run
 
 ### One dashboard for several agents
 
-skill-trace detects the folders of **Claude Code**, **Codex** and **OpenCode**. One switch at the top of Overview, Skills and Runs scopes every page to a single tool, and every skill and run carries a tag saying where it came from. In **Settings**, change any folder that was detected wrong and choose exactly which skills to track, for example only the ones you wrote yourself.
+skill-trace detects the folders of **Claude Code**, **Codex**, **OpenCode** and **Pi**. One switch at the top of Overview, Skills and Runs scopes every page to a single tool, and every skill and run carries a tag saying where it came from. In **Settings**, change any folder that was detected wrong and choose exactly which skills to track, for example only the ones you wrote yourself.
 
 <img src="docs/assets/settings.webp" alt="Settings: detected folders per tool, marked found or not found" />
 
@@ -118,6 +118,7 @@ flowchart LR
     CC["Claude Code"]
     CX["Codex"]
     OC["OpenCode"]
+    PI["Pi"]
   end
   subgraph disk["Files they already write"]
     S["SKILL.md folders"]
@@ -126,12 +127,13 @@ flowchart LR
   CC --> S & L
   CX --> S & L
   OC --> S & L
+  PI --> S & L
   S -- read --> T["skill-trace server<br/>127.0.0.1"]
   L -- read + watch --> T
   T -- "HTTP + live updates (SSE)" --> B["Your browser"]
 ```
 
-1. **Find skills.** Every enabled tool's skill folders are scanned for `SKILL.md`, along with project-level folders (`.claude/skills`, `.codex/skills`, `.opencode/skills`, `.agents/skills`) of the projects you work in. A skill reachable through several paths, for example a symlink shared between tools, is listed once with every tag.
+1. **Find skills.** Every enabled tool's skill folders are scanned for `SKILL.md`, along with project-level folders (`.claude/skills`, `.codex/skills`, `.opencode/skills`, `.pi/skills`, `.agents/skills`) of the projects you work in. A skill reachable through several paths, for example a symlink shared between tools, is listed once with every tag.
 2. **Find runs.** A run starts when the agent loads a skill (or you type `/skill-name`) and ends at the next skill or at a request unrelated to it. Replies that answer the skill stay in the run: after Claude asks a question, or when the reply is a short answer such as "yes" or "2". So do messages typed while it works and instructions after an interruption.
 3. **Read the outcome.** The final reply is what Claude wrote after its last action. Files come from its `Write` and `Edit` calls.
 4. **Stay live.** Folders are watched with native recursive file watching, and changes reach open pages over Server-Sent Events.
@@ -143,8 +145,9 @@ flowchart LR
 | Claude Code | ✅ | ✅ | `~/.claude/skills`, `~/.claude/plugins`, sessions in `~/.claude/projects` |
 | Codex | ✅ | ✅ | `~/.codex/skills`, `~/.agents/skills`, cached plugin skills in `~/.codex/plugins/cache`, `/etc/codex/skills`, sessions in `~/.codex/sessions` |
 | OpenCode | ✅ | ✅ | `~/.config/opencode/skills`, `~/.agents/skills`, data in `~/.local/share/opencode` |
+| Pi | ✅ | ✅ | `~/.pi/agent/skills`, `~/.agents/skills`, package skills in `~/.pi/agent/git`, sessions in `~/.pi/agent/sessions` |
 
-Codex runs are inferred from recorded `SKILL.md` reads, so skills activated without an observable file read may be missed. OpenCode runs use its `skill` tool records in `opencode.db`. On Node 20, OpenCode replay also needs the `sqlite3` command available.
+Codex runs are inferred from recorded `SKILL.md` reads, so skills activated without an observable file read may be missed. Pi runs are inferred the same way, from its recorded `read` calls on `SKILL.md`. OpenCode runs use its `skill` tool records in `opencode.db`. On Node 20, OpenCode replay also needs the `sqlite3` command available.
 
 Each tool's own environment variables are honored (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`), and every folder can be changed in **Settings**.
 
@@ -163,7 +166,7 @@ Most people never need this; **Settings** covers folders and which skills to tra
 |---|---|---|
 | `PORT` | `4317` | Server port (also `npm start -- --port 5000`) |
 | `SKILL_TRACE_CONFIG` | `~/.config/skill-trace/config.json` | Settings file |
-| `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME` | each tool's default | Where folders are detected |
+| `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME` | each tool's default | Where folders are detected |
 
 ## FAQ
 
@@ -180,9 +183,9 @@ Open **Settings** and check that its folder is listed and marked *Found*, and th
 </details>
 
 <details>
-<summary><b>Why are there no runs from Codex or OpenCode?</b></summary>
+<summary><b>Why are there no runs from Codex, OpenCode or Pi?</b></summary>
 
-Check the agent's session folder in **Settings**. Codex needs recorded `SKILL.md` reads in its JSONL sessions. OpenCode needs an `opencode.db` with `skill` tool records; Node 20 also needs the `sqlite3` command.
+Check the agent's session folder in **Settings**. Codex needs recorded `SKILL.md` reads in its JSONL sessions. Pi needs recorded `read` calls on `SKILL.md` in its session logs. OpenCode needs an `opencode.db` with `skill` tool records; Node 20 also needs the `sqlite3` command.
 </details>
 
 <details>

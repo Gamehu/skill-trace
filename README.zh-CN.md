@@ -6,7 +6,7 @@
 
 **把编程助手跑过的每一次 Skill 完整回放出来：你提了什么、中途做了哪些决定、最后交付了什么。**
 
-一个本地运行、只读的看板，支持 **Claude Code**、**Codex** 和 **OpenCode** 的 Skill 列表与运行回放。
+一个本地运行、只读的看板，支持 **Claude Code**、**Codex**、**OpenCode** 和 **Pi** 的 Skill 列表与运行回放。
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-ff6a3d.svg)](LICENSE)
 ![Node 20.19+](https://img.shields.io/badge/node-%E2%89%A520.19-3dd6a3.svg)
@@ -82,7 +82,7 @@ skill-trace 直接读取编程助手本来就会写下的会话记录，把每�
 
 ### 一个看板，多个编程工具
 
-skill-trace 会自动识别 **Claude Code**、**Codex**、**OpenCode** 的目录。Overview、Skills、Runs 顶部有同一个切换，可以只看某一个工具；每个 Skill 和每次运行都带来源标签。在 **Settings** 里可以修改识别错的目录，也可以精确选择跟踪哪些 Skill，比如只看你自己写的。
+skill-trace 会自动识别 **Claude Code**、**Codex**、**OpenCode** 和 **Pi** 的目录。Overview、Skills、Runs 顶部有同一个切换，可以只看某一个工具；每个 Skill 和每次运行都带来源标签。在 **Settings** 里可以修改识别错的目录，也可以精确选择跟踪哪些 Skill，比如只看你自己写的。
 
 <img src="docs/assets/settings.webp" alt="Settings：各工具识别到的目录，标明找到或未找到" />
 
@@ -118,6 +118,7 @@ flowchart LR
     CC["Claude Code"]
     CX["Codex"]
     OC["OpenCode"]
+    PI["Pi"]
   end
   subgraph disk["它们本来就会写的文件"]
     S["SKILL.md 目录"]
@@ -126,12 +127,13 @@ flowchart LR
   CC --> S & L
   CX --> S & L
   OC --> S & L
+  PI --> S & L
   S -- 读取 --> T["skill-trace 服务<br/>127.0.0.1"]
   L -- 读取 + 监听 --> T
   T -- "HTTP + 实时推送（SSE）" --> B["你的浏览器"]
 ```
 
-1. **找到 Skill**：扫描每个已启用工具的 Skill 目录里的 `SKILL.md`，以及你工作过的项目里的项目级目录（`.claude/skills`、`.codex/skills`、`.opencode/skills`、`.agents/skills`）。同一个 Skill 能从几条路径找到时（比如用软链接给几个工具共用），只列一次，并带上所有来源标签。
+1. **找到 Skill**：扫描每个已启用工具的 Skill 目录里的 `SKILL.md`，以及你工作过的项目里的项目级目录（`.claude/skills`、`.codex/skills`、`.opencode/skills`、`.pi/skills`、`.agents/skills`）。同一个 Skill 能从几条路径找到时（比如用软链接给几个工具共用），只列一次，并带上所有来源标签。
 2. **划分运行**：助手加载一个 Skill（或你输入 `/skill-name`）时开始，到下一个 Skill、或一条与它无关的新请求时结束。回答这个 Skill 的回复仍算在这次运行里：Claude 刚提了问题，或你的回复是"确认 / 好 / 2"这类短答复。运行中追加的消息、打断后给的新指示也一样。
 3. **提取结果**：最终回复是 Claude 最后一次操作之后写的话；产出文件来自它的 `Write`、`Edit` 调用。
 4. **保持实时**：用系统原生的递归文件监听盯着这些目录，变化通过 Server-Sent Events 推送到打开的页面。
@@ -143,10 +145,11 @@ flowchart LR
 | Claude Code | ✅ | ✅ | `~/.claude/skills`、`~/.claude/plugins`，会话在 `~/.claude/projects` |
 | Codex | ✅ | ✅ | `~/.codex/skills`、`~/.agents/skills`、`~/.codex/plugins/cache` 中的缓存插件 Skill、`/etc/codex/skills`，会话在 `~/.codex/sessions` |
 | OpenCode | ✅ | ✅ | `~/.config/opencode/skills`、`~/.agents/skills`，数据在 `~/.local/share/opencode` |
+| Pi | ✅ | ✅ | `~/.pi/agent/skills`、`~/.agents/skills`、`~/.pi/agent/git` 中的包安装 Skill，会话在 `~/.pi/agent/sessions` |
 
-Codex 的运行根据日志中可观察到的 `SKILL.md` 读取推断；未留下文件读取记录的 Skill 可能漏记。OpenCode 从 `opencode.db` 的 `skill` 工具记录读取运行。Node 20 还需要系统安装 `sqlite3` 命令才能读取 OpenCode 运行。
+Codex 的运行根据日志中可观察到的 `SKILL.md` 读取推断；未留下文件读取记录的 Skill 可能漏记。Pi 同样从会话日志中对 `SKILL.md` 的 `read` 调用推断。OpenCode 从 `opencode.db` 的 `skill` 工具记录读取运行。Node 20 还需要系统安装 `sqlite3` 命令才能读取 OpenCode 运行。
 
-会遵循各工具自己的环境变量（`CLAUDE_CONFIG_DIR`、`CODEX_HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`），所有目录都能在 **Settings** 里修改。
+会遵循各工具自己的环境变量（`CLAUDE_CONFIG_DIR`、`CODEX_HOME`、`PI_CODING_AGENT_DIR`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`），所有目录都能在 **Settings** 里修改。
 
 ## 隐私与安全
 
@@ -163,7 +166,7 @@ Codex 的运行根据日志中可观察到的 `SKILL.md` 读取推断；未留�
 |---|---|---|
 | `PORT` | `4317` | 服务端口（也可以 `npm start -- --port 5000`） |
 | `SKILL_TRACE_CONFIG` | `~/.config/skill-trace/config.json` | 设置文件位置 |
-| `CLAUDE_CONFIG_DIR`、`CODEX_HOME`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME` | 各工具默认 | 影响自动识别的目录 |
+| `CLAUDE_CONFIG_DIR`、`CODEX_HOME`、`PI_CODING_AGENT_DIR`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME` | 各工具默认 | 影响自动识别的目录 |
 
 ## 常见问题
 
@@ -180,9 +183,9 @@ Codex 的运行根据日志中可观察到的 `SKILL.md` 读取推断；未留�
 </details>
 
 <details>
-<summary><b>为什么看不到 Codex 或 OpenCode 的运行记录？</b></summary>
+<summary><b>为什么看不到 Codex、OpenCode 或 Pi 的运行记录？</b></summary>
 
-请先在 **Settings** 检查会话目录。Codex 的 JSONL 会话需要留下 `SKILL.md` 读取记录；OpenCode 的 `opencode.db` 需要有 `skill` 工具记录。Node 20 还需要系统安装 `sqlite3` 命令。
+请先在 **Settings** 检查会话目录。Codex 的 JSONL 会话需要留下 `SKILL.md` 读取记录；Pi 的会话日志需要有对 `SKILL.md` 的 `read` 调用；OpenCode 的 `opencode.db` 需要有 `skill` 工具记录。Node 20 还需要系统安装 `sqlite3` 命令。
 </details>
 
 <details>
