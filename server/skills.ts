@@ -157,7 +157,8 @@ export const PROJECT_SKILL_DIRS: [string, AgentId[]][] = [
   [path.join('.claude', 'skills'), ['claude-code']],
   [path.join('.codex', 'skills'), ['codex']],
   [path.join('.opencode', 'skills'), ['opencode']],
-  [path.join('.agents', 'skills'), ['codex', 'opencode']],
+  [path.join('.agents', 'skills'), ['codex', 'opencode', 'pi']],
+  [path.join('.pi', 'skills'), ['pi']],
 ]
 
 type Found = { dir: string; source: SkillSource; agents: AgentId[] }
@@ -183,7 +184,8 @@ export async function scanSkills(settings: Settings, projectDirs: string[]): Pro
     const a = settings.agents[id]
     for (const root of a.skills) found.push(...(await fromRoot(resolvePath(root), [id])))
     for (const pluginsDir of a.plugins) {
-      const roots = id === 'codex' ? await codexPluginPaths(resolvePath(pluginsDir)) : await installedPluginPaths(resolvePath(pluginsDir))
+      // Pi keeps package-installed skills in its git folder; the folder itself holds them, nested by source.
+      const roots = id === 'codex' ? await codexPluginPaths(resolvePath(pluginsDir)) : id === 'pi' ? [resolvePath(pluginsDir)] : await installedPluginPaths(resolvePath(pluginsDir))
       for (const root of roots) {
         for (const dir of await findSkillDirs(root, 4)) found.push({ dir, source: 'plugin', agents: [id] })
       }

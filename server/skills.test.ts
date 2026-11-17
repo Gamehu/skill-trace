@@ -42,6 +42,6 @@ test('scans Codex plugin cache and shared agent skills', async (t) => {
   const old = new Date(Date.now() - 86_400_000)
   await fs.utimes(path.join(example, '1.0.0'), old, old)
   const skills = await scanSkills(detectDefaults({}, home), [])
-  assert.deepEqual(skills.find((s) => s.name === 'shared')?.agents, ['codex', 'opencode'])
+  assert.deepEqual(skills.find((s) => s.name === 'shared')?.agents, ['codex', 'opencode', 'pi'])
   assert.deepEqual(skills.filter((s) => s.name === 'cached').map((s) => [s.dir, s.agents, s.source]), [[plugin, ['codex'], 'plugin']])
 })

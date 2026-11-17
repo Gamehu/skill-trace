@@ -3,7 +3,7 @@
 export type SkillSource = 'user' | 'project' | 'plugin' | 'builtin'
 
 /** The coding agents whose skills and sessions can be read. */
-export type AgentId = 'claude-code' | 'codex' | 'opencode'
+export type AgentId = 'claude-code' | 'codex' | 'opencode' | 'pi'
 
 export interface AgentSettings {
   enabled: boolean

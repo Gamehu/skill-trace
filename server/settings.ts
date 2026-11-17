@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { AgentId, AgentSettings, Settings, SkillFilter } from './types.ts'
 
-export const AGENT_IDS: AgentId[] = ['claude-code', 'codex', 'opencode']
+export const AGENT_IDS: AgentId[] = ['claude-code', 'codex', 'opencode', 'pi']
 
 /**
  * Where each agent keeps its data when nothing is configured. Each agent's own environment variables
@@ -12,6 +12,7 @@ export const AGENT_IDS: AgentId[] = ['claude-code', 'codex', 'opencode']
 export function detectDefaults(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): Settings {
   const claude = env.SKILL_TRACE_CLAUDE_HOME ?? env.CLAUDE_CONFIG_DIR ?? path.join(home, '.claude')
   const codex = env.CODEX_HOME ?? path.join(home, '.codex')
+  const pi = env.PI_CODING_AGENT_DIR ?? path.join(home, '.pi', 'agent')
   const xdgConfig = env.XDG_CONFIG_HOME ?? path.join(home, '.config')
   const xdgData = env.XDG_DATA_HOME ?? path.join(home, '.local', 'share')
   const sharedSkills = path.join(home, '.agents', 'skills')
@@ -34,6 +35,12 @@ export function detectDefaults(env: NodeJS.ProcessEnv = process.env, home = os.h
         skills: [path.join(xdgConfig, 'opencode', 'skills'), sharedSkills],
         sessions: [path.join(xdgData, 'opencode')],
         plugins: [],
+      },
+      pi: {
+        enabled: true,
+        skills: [path.join(pi, 'skills'), sharedSkills],
+        sessions: [path.join(pi, 'sessions')],
+        plugins: [path.join(pi, 'git')],
       },
     },
     extraSkillDirs: [],

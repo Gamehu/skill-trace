@@ -13,6 +13,9 @@ test('defaults honor each agent’s own environment variables', () => {
   assert.deepEqual(d.agents.codex.plugins, ['/opt/codex/plugins/cache'])
   assert.deepEqual(d.agents.opencode.skills, ['/home/me/.config/opencode/skills', '/home/me/.agents/skills'])
   assert.deepEqual(d.agents.opencode.sessions, ['/data/opencode'])
+  assert.deepEqual(d.agents.pi.skills, ['/home/me/.pi/agent/skills', '/home/me/.agents/skills'])
+  assert.deepEqual(d.agents.pi.sessions, ['/home/me/.pi/agent/sessions'])
+  assert.deepEqual(d.agents.pi.plugins, ['/home/me/.pi/agent/git'])
   assert.equal(settingsFile({}, HOME), '/home/me/.config/skill-trace/config.json')
 })
 
