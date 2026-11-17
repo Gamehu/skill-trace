@@ -879,7 +879,60 @@ export function parseOpenCodeRows(rows: OpenCodeRow[], dbPath: string, mtimeMs: 
   return [...sessions.values()]
 }
 
+/**
+ * Skill rows from the current OpenCode schema: message rows hold their parts in a `content` array
+ * (no `role` field — a message with `content` is the assistant, one with plain `text` is the person).
+ * Skill outputs moved from `state.output` to `state.content[0].text`, the skill name from
+ * `state.input.name` to `state.metadata.name`, and per-part timing to the message's `time.completed`.
+ */
 const OPEN_CODE_QUERY = `
+WITH skilled AS (
+  SELECT DISTINCT session_id FROM session_message WHERE instr(data, '"name":"skill"') > 0
+)
+SELECT m.session_id AS sessionId,
+  COALESCE(json_extract(j.value, '$.id'), m.id || ':' || printf('%04d', j.key)) AS id,
+  m.id AS messageId,
+  m.time_created AS at,
+  s.directory AS cwd,
+  'assistant' AS role,
+  json_extract(j.value, '$.type') AS type,
+  json_extract(j.value, '$.name') AS tool,
+  COALESCE(json_extract(j.value, '$.state.metadata.name'), json_extract(j.value, '$.state.input.name'), json_extract(j.value, '$.state.input.id')) AS name,
+  json_extract(j.value, '$.state.title') AS title,
+  substr(json_extract(j.value, '$.state.input'), 1, 20000) AS input,
+  json_extract(j.value, '$.state.input.filePath') AS filePath,
+  substr(COALESCE(json_extract(j.value, '$.state.output'), json_extract(j.value, '$.state.content[0].text'), json_extract(j.value, '$.state.content.text')), 1, 20000) AS output,
+  substr(json_extract(j.value, '$.text'), 1, 20000) AS text,
+  json_extract(j.value, '$.synthetic') AS synthetic,
+  json_extract(j.value, '$.state.status') AS status,
+  json_extract(j.value, '$.state.time.start') AS start,
+  COALESCE(json_extract(j.value, '$.state.time.end'), json_extract(m.data, '$.time.completed')) AS end,
+  COALESCE(json_extract(m.data, '$.model.id'), json_extract(m.data, '$.modelID')) AS model,
+  json_extract(m.data, '$.time.completed') AS completed,
+  json_extract(m.data, '$.finish') AS finish,
+  json_extract(m.data, '$.tokens.input') AS inputTokens,
+  json_extract(m.data, '$.tokens.output') AS outputTokens,
+  json_extract(m.data, '$.tokens.cache.read') AS cacheReadTokens,
+  json_extract(m.data, '$.tokens.cache.write') AS cacheWriteTokens
+FROM session_message m
+JOIN skilled k ON k.session_id = m.session_id
+JOIN session_v2 s ON s.id = m.session_id, json_each(m.data, '$.content') AS j
+WHERE json_type(m.data, '$.content') = 'array' AND json_extract(j.value, '$.type') IN ('text', 'tool')
+
+UNION ALL
+
+SELECT m.session_id, m.id || ':u', m.id, m.time_created, s.directory, 'user', 'text',
+  NULL, NULL, NULL, NULL, NULL, NULL,
+  substr(json_extract(m.data, '$.text'), 1, 20000),
+  NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+FROM session_message m
+JOIN skilled k ON k.session_id = m.session_id
+JOIN session_v2 s ON s.id = m.session_id
+WHERE json_type(m.data, '$.content') IS NULL AND json_type(m.data, '$.text') = 'text'
+ORDER BY sessionId, at, id`
+
+/** Same shape from the pre-migration schema, whose `message`/`part` tables stopped receiving writes. */
+const OPEN_CODE_QUERY_LEGACY = `
 WITH skilled AS (
   SELECT DISTINCT session_id FROM part WHERE json_extract(data, '$.tool') = 'skill'
 )
@@ -918,18 +971,26 @@ const loadSqlite = () => (sqliteModule ??= import('node:sqlite').catch(() => nul
 
 const warned = new Set<string>()
 
+/** New-schema sessions supersede the migrated legacy tables; older OpenCode only has the legacy ones. */
+const openCodeQueryFor = (tables: string[]) => (tables.includes('session_message') ? OPEN_CODE_QUERY : OPEN_CODE_QUERY_LEGACY)
+
+const TABLES_QUERY = `SELECT name FROM sqlite_master WHERE type = 'table'`
+
 async function queryOpenCode(dbPath: string): Promise<OpenCodeRow[]> {
   const sqlite = await loadSqlite()
   if (sqlite) {
     const db = new sqlite.DatabaseSync(dbPath, { readOnly: true })
     try {
-      return db.prepare(OPEN_CODE_QUERY).all() as unknown as OpenCodeRow[]
+      const tables = (db.prepare(TABLES_QUERY).all() as { name: string }[]).map((r) => r.name)
+      return db.prepare(openCodeQueryFor(tables)).all() as unknown as OpenCodeRow[]
     } finally {
       db.close()
     }
   }
   // Without node:sqlite, fall back to the sqlite3 CLI that macOS and many Linux installs provide.
-  const { stdout } = await execFileAsync('sqlite3', ['-readonly', '-json', dbPath, OPEN_CODE_QUERY], { maxBuffer: SQLITE_MAX_BUFFER })
+  const tables = await execFileAsync('sqlite3', ['-readonly', '-json', dbPath, TABLES_QUERY], { maxBuffer: SQLITE_MAX_BUFFER })
+  const names = (JSON.parse(tables.stdout.trim() || '[]') as { name: string }[]).map((r) => r.name)
+  const { stdout } = await execFileAsync('sqlite3', ['-readonly', '-json', dbPath, openCodeQueryFor(names)], { maxBuffer: SQLITE_MAX_BUFFER })
   return stdout.trim() ? (JSON.parse(stdout) as OpenCodeRow[]) : []
 }
 

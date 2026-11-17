@@ -485,3 +485,58 @@ test('loadPiSessions walks the sessions folders and prunes files without skill r
   assert.equal(withRuns?.runs[0].skill, 'tidy')
   assert.equal(sessions.find((s) => s.id === 'p2')?.runs.length, 0)
 })
+
+test('OpenCode messages with embedded parts are read from the new schema', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'skill-trace-opencode-'))
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  const dbPath = path.join(dir, 'opencode.db')
+  const db = new DatabaseSync(dbPath)
+  db.exec(`
+    CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT);
+    CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+  `)
+  db.prepare('INSERT INTO session_v2 VALUES (?, ?)').run('ses_1', '/work/app')
+  const message = db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?)')
+  message.run('mu1', 'ses_1', T0, JSON.stringify({ text: 'make a chart', time: { created: T0 } }))
+  message.run('ma1', 'ses_1', T0 + 1000, JSON.stringify({
+    agent: 'build',
+    model: { providerID: 'zhipu', id: 'glm-5.3-flash' },
+    content: [
+      { type: 'tool', id: 'call_1', name: 'skill', state: { status: 'completed', input: { id: 'charts' }, content: [{ type: 'text', text: '# Charts' }], metadata: { name: 'charts' } } },
+      { type: 'tool', id: 'call_2', name: 'shell', state: { status: 'completed', input: { command: 'ls' }, content: [{ type: 'text', text: 'a.txt' }] } },
+      { type: 'text', text: 'Chart created.' },
+    ],
+    time: { created: T0 + 1000, completed: T0 + 3000 },
+    finish: 'stop',
+    tokens: { input: 7, output: 3, cache: { read: 1, write: 0 } },
+  }))
+  message.run('mu2', 'ses_1', T0 + 4000, JSON.stringify({ text: 'yes', time: { created: T0 + 4000 } }))
+  message.run('ma2', 'ses_1', T0 + 5000, JSON.stringify({
+    model: { id: 'glm-5.3-flash' },
+    content: [{ type: 'text', text: 'Bar chart created.' }],
+    time: { completed: T0 + 6000 },
+    finish: 'stop',
+  }))
+  db.close()
+
+  const sessions = await loadOpenCodeDb(dbPath)
+  assert.equal(sessions?.length, 1)
+  const [run] = sessions![0].runs
+  assert.equal(sessions![0].file, `${dbPath}#ses_1`)
+  assert.equal(run.skill, 'charts')
+  assert.equal(run.prompt, 'make a chart')
+  assert.equal(run.loaded, '# Charts')
+  assert.equal(run.model, 'glm-5.3-flash')
+  assert.equal(run.tokens.input, 7)
+  assert.equal(run.tokens.output, 3)
+  // The skill read itself is the run's start, not a step inside it; only the shell call counts.
+  assert.equal(run.toolCalls, 1)
+  assert.equal(run.humanTurns, 1)
+  assert.equal(run.result, 'Bar chart created.')
+  const shell = run.events.find((e) => e.type === 'tool' && e.name === 'shell')
+  assert.equal(shell?.type === 'tool' ? shell.output : null, 'a.txt')
+  assert.equal(shell?.type === 'tool' ? shell.end : null, T0 + 3000)
+  // New-schema tool parts have no title; the summary falls back to the tool name.
+  assert.equal(shell?.type === 'tool' ? shell.summary : null, 'shell')
+})
