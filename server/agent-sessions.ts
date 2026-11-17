@@ -415,7 +415,7 @@ export function parseCodexTranscript(raw: string, meta: { sessionId: string; mti
   return { cwd, runs }
 }
 
-async function codexFiles(root: string): Promise<string[]> {
+async function jsonlFiles(root: string): Promise<string[]> {
   const out: string[] = []
   async function walk(dir: string, depth: number) {
     if (depth > 5) return
@@ -471,7 +471,7 @@ export async function parseCodexFile(file: string): Promise<ParsedSession | null
  * @returns One session per readable rollout.
  */
 export async function loadCodexSessions(roots: string[]): Promise<ParsedSession[]> {
-  const files = (await Promise.all(roots.map(codexFiles))).flat()
+  const files = (await Promise.all(roots.map(jsonlFiles))).flat()
   const out: ParsedSession[] = []
   // Bounded concurrency, as for Claude Code logs.
   for (let i = 0; i < files.length; i += 16) {
@@ -480,6 +480,256 @@ export async function loadCodexSessions(roots: string[]): Promise<ParsedSession[
   }
   const live = new Set(files)
   for (const file of codexCache.keys()) if (!live.has(file)) codexCache.delete(file)
+  return out
+}
+
+/** The words in a Pi user message; content is a string or a list of text blocks. */
+const piUserText = (m: any) => (typeof m.content === 'string' ? m.content : messageText(m.content)).trim()
+
+/**
+ * Finds the skill runs in one Pi session log. Pi loads a skill by reading its SKILL.md with the read
+ * tool, so a run starts at that tool call and lasts until the person sends a new request; a reply to
+ * the run's question or a bare "ok" stays in it. Entries form a tree (`parentId`), but skill detection
+ * follows the file order, like Codex.
+ *
+ * @param raw - The session's JSONL text.
+ * @param meta - The session id, the file's modification time, and the current time (tests pin it).
+ * @returns The working directory recorded in the log, and its runs in order.
+ */
+export function parsePiTranscript(raw: string, meta: { sessionId: string; mtimeMs: number; now?: number }): { cwd: string | null; runs: RunDetail[] } {
+  const runs: RunDetail[] = []
+  const pending = new Map<string, ToolEvent>()
+  const seenThisTurn = new Set<string>()
+  const fresh = (meta.now ?? Date.now()) - meta.mtimeMs < RUNNING_GRACE_MS
+  let cwd: string | null = null
+  let prompt: string | null = null
+  let model: string | null = null
+  let active: RunDetail | null = null
+  // The call that read the active run's SKILL.md: its output is the instructions the agent loaded.
+  let loadCall: string | null = null
+  // Runs of skills read together with the active one, each holding only that read, until its output arrives.
+  let loading: { run: RunDetail; event: ToolEvent }[] = []
+  // A `/skill:name …` command typed by the person; the matching skill read that follows starts the run.
+  let slash: { skill: string; args: string | null } | null = null
+
+  const close = (status: RunStatus) => {
+    for (const { run } of loading) {
+      finish(run, status)
+      runs.push(run)
+    }
+    loading = []
+    if (!active) return
+    finish(active, status)
+    runs.push(active)
+    active = null
+    loadCall = null
+    pending.clear()
+  }
+  const record = (run: RunDetail, event: ToolEvent) => {
+    run.events.push(event)
+    run.toolCalls++
+    run.endedAt = Math.max(run.endedAt, event.start)
+  }
+  const complete = (run: RunDetail, event: ToolEvent, m: any, at: number) => {
+    const end = typeof m.durationMs === 'number' ? event.start + m.durationMs : at
+    event.end = end
+    event.output = clip(messageText(m.content))
+    event.isError = m.isError === true
+    if (event.isError) run.errors++
+    run.endedAt = Math.max(run.endedAt, end)
+  }
+
+  for (const line of raw.split('\n')) {
+    if (!line) continue
+    let rec: any
+    try {
+      rec = JSON.parse(line)
+    } catch {
+      continue // a partially written last line
+    }
+    const at = Date.parse(rec.timestamp)
+    if (!Number.isFinite(at)) continue
+
+    if (rec.type === 'session') {
+      if (typeof rec.cwd === 'string') cwd = rec.cwd
+      continue
+    }
+    if (rec.type === 'model_change') {
+      if (typeof rec.modelId === 'string') model = rec.modelId
+      continue
+    }
+    if (rec.type !== 'message') continue
+    const m = rec.message ?? {}
+
+    if (m.role === 'assistant') {
+      if (active) {
+        const u = m.usage ?? {}
+        active.tokens.input += Number(u.input ?? 0)
+        active.tokens.output += Number(u.output ?? 0)
+        active.tokens.cacheRead += Number(u.cacheRead ?? 0)
+        active.tokens.cacheWrite += Number(u.cacheWrite ?? 0)
+      }
+      if (typeof m.model === 'string') model = m.model
+      for (const block of Array.isArray(m.content) ? m.content : []) {
+        if (block?.type === 'text') {
+          if (block.text?.trim() && active) {
+            active.events.push({ type: 'text', id: `${rec.id}-t${active.events.length}`, text: clip(block.text), at })
+            active.endedAt = at
+          }
+        } else if (block?.type === 'toolCall') {
+          const input = asText(block.arguments)
+          const callId = String(block.id ?? `call-${at}`)
+          const name = String(block.name ?? 'tool')
+          const step = (): ToolEvent => ({
+            type: 'tool',
+            id: callId,
+            name,
+            kind: kindOf(name),
+            summary: firstLine(input),
+            input: clip(input),
+            output: null,
+            isError: false,
+            start: at,
+            end: null,
+          })
+          // A SKILL.md path in a read's arguments is the observable skill activation; a path printed by
+          // another tool's output or typed into bash cannot start one.
+          const skillDirs: string[] = []
+          if (name === 'read') {
+            for (const match of input.matchAll(SKILL_PATH)) {
+              const dir = match[1]
+              if (seenThisTurn.has(dir)) continue
+              seenThisTurn.add(dir)
+              skillDirs.push(dir)
+            }
+          }
+          if (skillDirs.length) close('done')
+          for (const [i, dir] of skillDirs.entries()) {
+            const skill = path.basename(dir)
+            const bySlash = slash?.skill === skill ? slash : null
+            const args = bySlash?.args ?? null
+            const run = newRun({
+              id: `pi:${meta.sessionId}:${callId}:${skill}`,
+              agent: 'pi',
+              skill,
+              args,
+              trigger: bySlash ? 'slash' : 'model',
+              sessionId: meta.sessionId,
+              project: cwd ? path.basename(cwd) : meta.sessionId,
+              cwd,
+              prompt: bySlash ? `/skill:${skill}${args ? ` ${args}` : ''}` : prompt,
+              input: bySlash ? args : prompt,
+              startedAt: at,
+              model,
+            })
+            run.baseDir = dir
+            const event = step()
+            record(run, event)
+            if (i < skillDirs.length - 1) loading.push({ run, event })
+            else {
+              active = run
+              loadCall = callId
+              pending.set(callId, event)
+            }
+          }
+          slash = null
+          if (!skillDirs.length && active) {
+            const event = step()
+            record(active, event)
+            pending.set(callId, event)
+          }
+        }
+      }
+    } else if (m.role === 'toolResult') {
+      const callId = String(m.toolCallId ?? '')
+      for (const { run, event } of loading.filter((l) => l.event.id === callId)) {
+        complete(run, event, m, at)
+        run.loaded = loadedText(m.content, run.skill)
+        finish(run, 'done')
+        runs.push(run)
+      }
+      loading = loading.filter((l) => l.event.id !== callId)
+      const event = pending.get(callId)
+      if (!event || !active) continue
+      pending.delete(callId)
+      complete(active, event, m, at)
+      if (callId === loadCall) active.loaded = loadedText(m.content, active.skill)
+    } else if (m.role === 'user') {
+      const words = piUserText(m)
+      if (!words) continue
+      const command = words.match(/^\/skill:([\w.-]+)(?:\s+(\S[\s\S]*))?$/)
+      if (command) {
+        close('done')
+        prompt = clip(words, MAX_PROMPT)
+        slash = { skill: command[1], args: command[2]?.trim() || null }
+        seenThisTurn.clear()
+      } else if (active && pending.size) {
+        // Typed while tool calls were still open: the message steers the run.
+        human(active, at, 'steer', words)
+      } else if (active && continuesRun(active, words)) {
+        human(active, at, 'reply', words)
+      } else {
+        close('done')
+        prompt = clip(words, MAX_PROMPT)
+        seenThisTurn.clear()
+      }
+    }
+  }
+  // Pi has no turn-end events: the agent has stopped when no tool call awaits its result.
+  if (active) close(endStatus(active, pending.size === 0, fresh))
+  return { cwd, runs }
+}
+
+const piCache = new Map<string, ParsedSession>()
+
+/**
+ * Parses one Pi session, reusing the previous result while the file's size and modification time are unchanged.
+ *
+ * @param file - Path of the session's `.jsonl`.
+ * @returns The session, or null when the file is gone or cannot be read.
+ */
+export async function parsePiFile(file: string): Promise<ParsedSession | null> {
+  const stat = await fs.stat(file).catch(() => null)
+  const cached = piCache.get(file)
+  if (stat && cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached
+  const raw = stat && (await fs.readFile(file, 'utf8').catch(() => null))
+  if (!stat || raw == null) {
+    piCache.delete(file)
+    return null
+  }
+  const id = path.basename(file, '.jsonl')
+  // Cheap pre-check: sessions that never touch a SKILL.md are not JSON-parsed.
+  const parsed = raw.includes('/SKILL.md')
+    ? parsePiTranscript(raw, { sessionId: id, mtimeMs: stat.mtimeMs })
+    : { runs: [], cwd: raw.match(/"cwd":"((?:[^"\\]|\\.)*)"/)?.[1] ?? null }
+  const session: ParsedSession = {
+    id,
+    file,
+    project: parsed.cwd ? path.basename(parsed.cwd) : id,
+    cwd: parsed.cwd,
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+    runs: parsed.runs,
+  }
+  piCache.set(file, session)
+  return session
+}
+
+/**
+ * Loads every Pi session under the given folders (`sessions/<project>/<file>.jsonl`).
+ *
+ * @param roots - Pi session folders in effect.
+ * @returns One session per readable log.
+ */
+export async function loadPiSessions(roots: string[]): Promise<ParsedSession[]> {
+  const files = (await Promise.all(roots.map(jsonlFiles))).flat()
+  const out: ParsedSession[] = []
+  for (let i = 0; i < files.length; i += 16) {
+    const batch = await Promise.all(files.slice(i, i + 16).map(parsePiFile))
+    for (const s of batch) if (s) out.push(s)
+  }
+  const live = new Set(files)
+  for (const file of piCache.keys()) if (!live.has(file)) piCache.delete(file)
   return out
 }
 

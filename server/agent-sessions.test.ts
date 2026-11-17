@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { loadCodexSessions, loadOpenCodeDb, parseCodexTranscript, parseOpenCodeRows, type OpenCodeRow } from './agent-sessions.ts'
+import { loadCodexSessions, loadOpenCodeDb, loadPiSessions, parseCodexTranscript, parseOpenCodeRows, parsePiTranscript, type OpenCodeRow } from './agent-sessions.ts'
 
 const T0 = Date.parse('2026-10-20T08:00:00Z')
 const timestamp = (seconds: number) => new Date(T0 + seconds * 1000).toISOString()
@@ -342,4 +342,146 @@ test('An OpenCode database that cannot be queried is reported once and yields nu
   assert.equal(await loadOpenCodeDb(dbPath), null)
   assert.equal(warn.mock.callCount(), 1)
   assert.deepEqual(await loadOpenCodeDb(path.join(dir, 'missing.db')), [])
+})
+
+// Pi session entries: v3 tree JSONL, messages carry their role inside a `message` field.
+const pi = (seconds: number, entry: Record<string, unknown>) => JSON.stringify({ timestamp: timestamp(seconds), ...entry })
+const piUser = (seconds: number, id: string, text: string) =>
+  pi(seconds, { type: 'message', id, parentId: null, message: { role: 'user', content: [{ type: 'text', text }] } })
+const piText = (seconds: number, id: string, text: string, usage?: Record<string, number>) =>
+  pi(seconds, { type: 'message', id, parentId: null, message: { role: 'assistant', model: 'ark-code-latest', usage, content: [{ type: 'text', text }] } })
+const piCall = (seconds: number, id: string, callId: string, name: string, args: unknown) =>
+  pi(seconds, { type: 'message', id, parentId: null, message: { role: 'assistant', content: [{ type: 'toolCall', id: callId, name, arguments: args }] } })
+const piResult = (seconds: number, callId: string, text: string, durationMs = 100, isError = false) =>
+  pi(seconds, { type: 'message', id: `r-${callId}`, parentId: null, message: { role: 'toolResult', toolCallId: callId, toolName: 'read', content: [{ type: 'text', text }], isError, durationMs } })
+const piHeader = (cwd: string) => pi(0, { type: 'session', version: 3, id: 'sess', cwd })
+const SKILL_BODY = '---\nname: review\ndescription: Review code.\n---\n# Review'
+
+test('Pi SKILL.md read starts a run with tools, usage and reply', () => {
+  const raw = [
+    piHeader('/work/app'),
+    pi(1, { type: 'model_change', id: 'mc', parentId: null, provider: 'x', modelId: 'ark-code-latest' }),
+    piUser(2, 'u1', 'review this change'),
+    piCall(3, 'a1', 'read_0', 'read', { path: '/home/me/.pi/agent/skills/review/SKILL.md' }),
+    piResult(4, 'read_0', SKILL_BODY),
+    piCall(5, 'a2', 'bash_1', 'bash', { command: 'git diff' }),
+    piResult(6, 'bash_1', 'one changed file'),
+    piText(7, 'a3', 'Looks good.', { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 }),
+  ].join('\n')
+  const { cwd, runs } = parsePiTranscript(raw, { sessionId: 'p1', mtimeMs: T0, now: T0 + 60_000 })
+  assert.equal(cwd, '/work/app')
+  assert.equal(runs.length, 1)
+  assert.equal(runs[0].agent, 'pi')
+  assert.equal(runs[0].skill, 'review')
+  assert.equal(runs[0].baseDir, '/home/me/.pi/agent/skills/review')
+  assert.equal(runs[0].prompt, 'review this change')
+  assert.equal(runs[0].trigger, 'model')
+  assert.equal(runs[0].model, 'ark-code-latest')
+  assert.equal(runs[0].status, 'done')
+  assert.equal(runs[0].toolCalls, 2)
+  assert.equal(runs[0].result, 'Looks good.')
+  assert.equal(runs[0].tokens.input, 10)
+  assert.equal(runs[0].tokens.output, 5)
+  assert.match(runs[0].loaded ?? '', /name: review/)
+  const read = runs[0].events.find((e) => e.type === 'tool' && e.id === 'read_0')
+  const bash = runs[0].events.find((e) => e.type === 'tool' && e.id === 'bash_1')
+  assert.equal(read?.type === 'tool' ? read.output : null, SKILL_BODY)
+  // The tool result carries the call's duration; the run ends no earlier than its last step.
+  assert.equal(read?.type === 'tool' ? read.end : null, Date.parse(timestamp(3)) + 100)
+  assert.equal(bash?.type === 'tool' ? bash.kind : null, 'exec')
+})
+
+test('Pi keeps a short reply in the run and starts a second run for a new request', () => {
+  const raw = [
+    piHeader('/work/app'),
+    piUser(0, 'u1', 'tidy the imports'),
+    piCall(1, 'a1', 'read_0', 'read', { path: '/home/me/.agents/skills/tidy/SKILL.md' }),
+    piResult(2, 'read_0', SKILL_BODY),
+    piText(3, 'a2', 'Done. Want me to run the tests?'),
+    piUser(4, 'u2', 'yes'),
+    piText(5, 'a3', 'All green.'),
+    piUser(6, 'u3', 'review this change'),
+    piCall(7, 'a4', 'read_1', 'read', { path: '/home/me/.agents/skills/review/SKILL.md' }),
+    piResult(8, 'read_1', SKILL_BODY),
+    piText(9, 'a5', 'Clean.'),
+  ].join('\n')
+  const { runs } = parsePiTranscript(raw, { sessionId: 'p2', mtimeMs: T0, now: T0 + 60_000 })
+  assert.equal(runs.length, 2)
+  assert.equal(runs[0].skill, 'tidy')
+  assert.equal(runs[0].humanTurns, 1)
+  assert.equal(runs[0].result, 'All green.')
+  assert.equal(runs[1].skill, 'review')
+  assert.equal(runs[1].prompt, 'review this change')
+})
+
+test('A slash command starts the Pi run with its args', () => {
+  const raw = [
+    piHeader('/work/app'),
+    piUser(0, 'u1', '/skill:pdf-tools extract report.pdf'),
+    piCall(1, 'a1', 'read_0', 'read', { path: '/home/me/.pi/agent/skills/pdf-tools/SKILL.md' }),
+    piResult(2, 'read_0', '---\nname: pdf-tools\n---\n# PDF tools'),
+    piText(3, 'a2', 'Extracted.'),
+  ].join('\n')
+  const [run] = parsePiTranscript(raw, { sessionId: 'p3', mtimeMs: T0, now: T0 + 60_000 }).runs
+  assert.equal(run.trigger, 'slash')
+  assert.equal(run.args, 'extract report.pdf')
+  assert.equal(run.prompt, '/skill:pdf-tools extract report.pdf')
+  assert.equal(run.input, 'extract report.pdf')
+})
+
+test('Pi records a message typed while tools are open as steering', () => {
+  const raw = [
+    piHeader('/work/app'),
+    piUser(0, 'u1', 'run the checks'),
+    piCall(1, 'a1', 'read_0', 'read', { path: '/home/me/.pi/agent/skills/checks/SKILL.md' }),
+    piResult(2, 'read_0', SKILL_BODY),
+    piCall(3, 'a2', 'bash_1', 'bash', { command: 'npm test' }),
+    piUser(4, 'u2', 'also run the linter'),
+    piResult(5, 'bash_1', 'ok'),
+    piText(6, 'a3', 'Both green.'),
+  ].join('\n')
+  const { runs } = parsePiTranscript(raw, { sessionId: 'p4', mtimeMs: T0, now: T0 + 60_000 })
+  assert.equal(runs.length, 1)
+  const kinds = runs[0].events.filter((e) => e.type === 'human').map((e) => (e as { kind: string }).kind)
+  assert.deepEqual(kinds, ['steer'])
+  assert.equal(runs[0].status, 'done')
+})
+
+test('Pi does not start a run for a SKILL.md path outside read arguments', () => {
+  const raw = [
+    piHeader('/work/app'),
+    piUser(0, 'u1', 'find skill files'),
+    piCall(1, 'a1', 'bash_1', 'bash', { command: 'rg -l "/skills/review/SKILL.md" .' }),
+    piResult(2, 'bash_1', 'skills/review/SKILL.md'),
+    piText(3, 'a2', 'found it'),
+  ].join('\n')
+  assert.equal(parsePiTranscript(raw, { sessionId: 'p5', mtimeMs: T0, now: T0 + 60_000 }).runs.length, 0)
+})
+
+test('A Pi session still open mid-tool-call is running when fresh and interrupted when stale', () => {
+  const lines = [
+    piHeader('/work/app'),
+    piUser(0, 'u1', 'tidy'),
+    piCall(1, 'a1', 'read_0', 'read', { path: '/home/me/.pi/agent/skills/tidy/SKILL.md' }),
+  ]
+  const status = (mtimeMs: number) => parsePiTranscript(lines.join('\n'), { sessionId: 'p6', mtimeMs, now: T0 + 30_000 }).runs[0].status
+  assert.equal(status(T0 + 29_000), 'running')
+  assert.equal(status(T0 - 180_000), 'interrupted')
+})
+
+test('loadPiSessions walks the sessions folders and prunes files without skill reads', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'skill-trace-pi-'))
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  const used = path.join(dir, 'sessions', '--work-app--')
+  const untouched = path.join(dir, 'sessions', '--elsewhere--')
+  await fs.mkdir(used, { recursive: true })
+  await fs.mkdir(untouched, { recursive: true })
+  await fs.writeFile(path.join(used, 'p1.jsonl'), [piHeader('/work/app'), piUser(0, 'u1', 'tidy'), piCall(1, 'a1', 'read_0', 'read', { path: '/home/me/.pi/agent/skills/tidy/SKILL.md' })].join('\n'))
+  await fs.writeFile(path.join(untouched, 'p2.jsonl'), piHeader('/elsewhere'))
+  const sessions = await loadPiSessions([path.join(dir, 'sessions')])
+  assert.equal(sessions.length, 2)
+  const withRuns = sessions.find((s) => s.id === 'p1')
+  assert.equal(withRuns?.runs.length, 1)
+  assert.equal(withRuns?.runs[0].skill, 'tidy')
+  assert.equal(sessions.find((s) => s.id === 'p2')?.runs.length, 0)
 })
