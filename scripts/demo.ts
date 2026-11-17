@@ -13,6 +13,7 @@ import path from 'node:path'
 const HOME = path.join(os.tmpdir(), 'skill-trace-demo')
 const CODE = path.join(HOME, 'code')
 const CODEX_HOME = path.join(HOME, 'agents', 'codex')
+const PI_HOME = path.join(HOME, 'agents', 'pi')
 const XDG_CONFIG = path.join(HOME, 'agents', 'config')
 const XDG_DATA = path.join(HOME, 'agents', 'data')
 
@@ -542,6 +543,10 @@ function writeOtherAgents() {
   fs.mkdirSync(path.join(XDG_DATA, 'opencode', 'storage', 'session'), { recursive: true })
   for (let i = 0; i < 3; i++) fs.writeFileSync(path.join(XDG_DATA, 'opencode', 'storage', 'session', `ses_demo${i}.json`), '{}\n')
 
+  skill(path.join(PI_HOME, 'skills'), 'incident-triage', 'Triage a production incident from alerts and logs to a first diagnosis.', '# Incident triage\n')
+  fs.mkdirSync(path.join(PI_HOME, 'sessions', '--demo-project--'), { recursive: true })
+  for (let i = 0; i < 4; i++) fs.writeFileSync(path.join(PI_HOME, 'sessions', '--demo-project--', `demo_${i}.jsonl`), '{}\n')
+
   // Project skills in .agents/skills are read by both Codex and OpenCode.
   skill(path.join(cwdOf('atlas-web'), '.agents', 'skills'), 'lint-fix', 'Run the linters and fix what they report, without changing behavior.', '# Lint fix\n')
 }
@@ -748,6 +753,7 @@ writeHistory()
 // Point every agent, and skill-trace's own settings file, at the demo folders.
 process.env.SKILL_TRACE_CLAUDE_HOME = HOME
 process.env.CODEX_HOME = CODEX_HOME
+process.env.PI_CODING_AGENT_DIR = PI_HOME
 process.env.XDG_CONFIG_HOME = XDG_CONFIG
 process.env.XDG_DATA_HOME = XDG_DATA
 process.env.SKILL_TRACE_CONFIG = path.join(HOME, 'skill-trace-settings.json')

@@ -128,7 +128,9 @@ function AgentCard({ id, label, draft, defaults, payload, onChange }: {
               label="Plugins"
               hint={id === 'claude-code'
                 ? 'The folder with installed_plugins.json; only installed plugin versions are read.'
-                : 'Codex plugin cache; skill files found here are listed as plugin skills.'}
+                : id === 'pi'
+                  ? 'Pi packages folder; skill files found here are listed as plugin skills.'
+                  : 'Codex plugin cache; skill files found here are listed as plugin skills.'}
               values={draft.plugins}
               statuses={st.plugins}
               onChange={(plugins) => onChange({ ...draft, plugins })}

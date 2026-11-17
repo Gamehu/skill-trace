@@ -5,6 +5,7 @@ export const AGENTS: { id: AgentId; label: string }[] = [
   { id: 'claude-code', label: 'Claude Code' },
   { id: 'codex', label: 'Codex' },
   { id: 'opencode', label: 'OpenCode' },
+  { id: 'pi', label: 'Pi' },
 ]
 
 export const agentLabel = (id: AgentId) => AGENTS.find((a) => a.id === id)?.label ?? id
