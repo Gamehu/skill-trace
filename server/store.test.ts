@@ -17,6 +17,7 @@ const T0 = Date.parse('2026-10-20T08:00:00Z')
 const at = (s: number) => new Date(T0 + s * 1000).toISOString()
 const claudeLog = path.join(home, '.claude', 'projects', 'app', 'claude-1.jsonl')
 const codexLog = path.join(home, '.codex', 'sessions', '2026', '10', '20', 'rollout-1.jsonl')
+const piLog = path.join(home, '.pi', 'agent', 'sessions', '--work-app--', 'pi-1.jsonl')
 const opencodeDir = path.join(home, '.local', 'share', 'opencode')
 
 const claudeRun = [
@@ -30,16 +31,25 @@ const codexRun = (callId: string, s: number) => [
 ]
 const jsonl = (recs: unknown[]) => recs.map((r) => JSON.stringify(r)).join('\n') + '\n'
 
+const piRun = [
+  { type: 'session', version: 3, id: 'pi-1', timestamp: at(0), cwd: '/work/app' },
+  { type: 'message', id: 'u0', parentId: null, timestamp: at(30), message: { role: 'user', content: [{ type: 'text', text: 'request p1' }] } },
+  { type: 'message', id: 'a0', parentId: 'u0', timestamp: at(31), message: { role: 'assistant', content: [{ type: 'toolCall', id: 'r1', name: 'read', arguments: { path: '/gone/skills/mystery/SKILL.md' } }] } },
+]
+
 await fs.mkdir(path.dirname(claudeLog), { recursive: true })
 await fs.mkdir(path.dirname(codexLog), { recursive: true })
+await fs.mkdir(path.dirname(piLog), { recursive: true })
 await fs.writeFile(claudeLog, jsonl(claudeRun))
 await fs.writeFile(codexLog, jsonl(codexRun('c1', 10)))
+await fs.writeFile(piLog, jsonl(piRun))
 await loadSettings()
 await store.reload()
 
 test('a changed file is routed to the session log it belongs to', () => {
   assert.deepEqual(store.sessionSource(claudeLog), { agent: 'claude-code', file: claudeLog })
   assert.deepEqual(store.sessionSource(codexLog), { agent: 'codex', file: codexLog })
+  assert.deepEqual(store.sessionSource(piLog), { agent: 'pi', file: piLog })
   // Subagent logs one level deeper are not Claude Code sessions.
   assert.equal(store.sessionSource(path.join(path.dirname(claudeLog), 'claude-1', 'subagents', 'a.jsonl')), null)
   const db = path.join(opencodeDir, 'opencode.db')
@@ -48,11 +58,11 @@ test('a changed file is routed to the session log it belongs to', () => {
   assert.equal(store.sessionSource(path.join(home, 'notes.jsonl')), null)
 })
 
-test('an unscanned skill run by two agents is one entry listing both', () => {
+test('an unscanned skill run by three agents is one entry listing all of them', () => {
   const mystery = store.listSkills().filter((s) => s.name === 'mystery')
   assert.equal(mystery.length, 1)
-  assert.deepEqual([...mystery[0].agents].sort(), ['claude-code', 'codex'])
-  assert.equal(mystery[0].stats.runs, 2)
+  assert.deepEqual([...mystery[0].agents].sort(), ['claude-code', 'codex', 'pi'])
+  assert.equal(mystery[0].stats.runs, 3)
 })
 
 test('refreshing a Codex rollout reports its session only when its runs changed', async () => {

@@ -2,7 +2,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { AGENT_IDS, detectDefaults, getSettings, resolvePath, settingsFile } from './settings.ts'
 import { listSkillFiles, parseSkillMarkdown, readSkill, scanSkills, type SkillEntry } from './skills.ts'
-import { loadCodexSessions, loadOpenCodeDb, loadOpenCodeSessions, OPENCODE_DB, parseCodexFile } from './agent-sessions.ts'
+import { loadCodexSessions, loadOpenCodeDb, loadOpenCodeSessions, loadPiSessions, OPENCODE_DB, parseCodexFile, parsePiFile } from './agent-sessions.ts'
 import { listSessionFiles, loadAllSessions, parseSessionFile, type ParsedSession } from './transcripts.ts'
 import type {
   AgentId,
@@ -58,6 +58,7 @@ class Store {
         loadAllSessions(sessionDirs('claude-code')),
         loadCodexSessions(sessionDirs('codex')),
         loadOpenCodeSessions(sessionDirs('opencode')),
+        loadPiSessions(sessionDirs('pi')),
       ])
       this.sessions = new Map(loaded.flat().map((s) => [s.file, s]))
       await this.reindex()
@@ -75,6 +76,7 @@ class Store {
     if (file.endsWith('.jsonl')) {
       if (sessionDirs('claude-code').includes(path.dirname(path.dirname(file)))) return { agent: 'claude-code', file }
       if (sessionDirs('codex').some((dir) => file.startsWith(dir + path.sep))) return { agent: 'codex', file }
+      if (sessionDirs('pi').some((dir) => file.startsWith(dir + path.sep))) return { agent: 'pi', file }
       return null
     }
     // OpenCode writes through SQLite's write-ahead log, so a change to either file is a change to the database.
@@ -342,7 +344,7 @@ class Store {
 /** Reads one session log in its agent's format; null when an OpenCode database cannot be read. */
 async function readSessionLog({ agent, file }: SessionSource): Promise<ParsedSession[] | null> {
   if (agent === 'opencode') return loadOpenCodeDb(file)
-  const session = agent === 'codex' ? await parseCodexFile(file) : await parseSessionFile(file)
+  const session = agent === 'codex' ? await parseCodexFile(file) : agent === 'pi' ? await parsePiFile(file) : await parseSessionFile(file)
   return session ? [session] : []
 }
 
