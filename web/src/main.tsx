@@ -7,6 +7,8 @@ import { LiveContext, useLiveConnection } from './lib/api.ts'
 import { OverviewView } from './views/Overview.tsx'
 import { RunsView } from './views/Runs.tsx'
 import { SettingsView } from './views/Settings.tsx'
+import { SessionsView } from './views/Sessions.tsx'
+import { SessionDetailView } from './views/SessionDetail.tsx'
 import { SkillDetailView } from './views/SkillDetail.tsx'
 import { SkillsView } from './views/Skills.tsx'
 import { TraceView } from './views/Trace.tsx'
@@ -22,6 +24,8 @@ function App() {
             <Redirect to="/overview" />
           </Route>
           <Route path="/overview" component={OverviewView} />
+          <Route path="/sessions" component={SessionsView} />
+          <Route path="/sessions/:id">{(p) => <SessionDetailView id={p.id} />}</Route>
           <Route path="/skills" component={SkillsView} />
           <Route path="/skills/:id">{(p) => <SkillDetailView id={p.id} />}</Route>
           <Route path="/runs" component={RunsView} />

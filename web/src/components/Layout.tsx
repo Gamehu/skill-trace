@@ -21,9 +21,10 @@ function Logo() {
 
 const NAV = [
   { href: '/overview', label: 'Overview', n: '01', scoped: true },
-  { href: '/skills', label: 'Skills', n: '02', scoped: true },
-  { href: '/runs', label: 'Runs', n: '03', scoped: true },
-  { href: '/settings', label: 'Settings', n: '04', scoped: false },
+  { href: '/sessions', label: 'Sessions', n: '02', scoped: true },
+  { href: '/skills', label: 'Skills', n: '03', scoped: true },
+  { href: '/runs', label: 'Runs', n: '04', scoped: true },
+  { href: '/settings', label: 'Settings', n: '05', scoped: false },
 ]
 
 function NavLink({ href, label, n, scoped }: (typeof NAV)[number]) {

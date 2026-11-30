@@ -28,6 +28,10 @@ skill-trace 直接读取编程助手本来就会写下的会话记录，把每�
 
 ## 功能
 
+### 搜索全部会话，直接跳到关键词位置
+
+**Sessions** 页面可以搜索完整的 Claude Code、Codex、OpenCode、Pi 会话，包括从未加载 Skill 的普通对话。用大小写不敏感的字面关键词搜索用户消息、助手回复、工具名称、输入和输出。结果按会话分组；点击后跳到具体事件和字段，高亮所有出现位置，并可上一处、下一处导航。不输入关键词时，Sessions 按更新时间列出最近会话。
+
 ### 从输入到结果，完整回放一次运行
 
 每次运行分成三段来读：**你提了什么**、**过程怎样**、**交付了什么**。工具调用按段折叠，展开能看到每一步完整的输入和输出。点 **Play it back** 可以逐步重放整个过程。
@@ -134,18 +138,19 @@ flowchart LR
 ```
 
 1. **找到 Skill**：扫描每个已启用工具的 Skill 目录里的 `SKILL.md`，以及你工作过的项目里的项目级目录（`.claude/skills`、`.codex/skills`、`.opencode/skills`、`.pi/skills`、`.agents/skills`）。同一个 Skill 能从几条路径找到时（比如用软链接给几个工具共用），只列一次，并带上所有来源标签。
-2. **划分运行**：助手加载一个 Skill（或你输入 `/skill-name`）时开始，到下一个 Skill、或一条与它无关的新请求时结束。回答这个 Skill 的回复仍算在这次运行里：Claude 刚提了问题，或你的回复是"确认 / 好 / 2"这类短答复。运行中追加的消息、打断后给的新指示也一样。
-3. **提取结果**：最终回复是 Claude 最后一次操作之后写的话；产出文件来自它的 `Write`、`Edit` 调用。
-4. **保持实时**：用系统原生的递归文件监听盯着这些目录，变化通过 Server-Sent Events 推送到打开的页面。
+2. **索引会话**：完整消息和工具事件与 Skill 运行分开保存，因此 Sessions 也包含普通对话。关键词搜索在本机内存中扫描已记录文本，不使用外部搜索服务，也不创建额外的索引文件。
+3. **划分运行**：助手加载一个 Skill（或你输入 `/skill-name`）时开始，到下一个 Skill、或一条与它无关的新请求时结束。回答这个 Skill 的回复仍算在这次运行里：Claude 刚提了问题，或你的回复是"确认 / 好 / 2"这类短答复。运行中追加的消息、打断后给的新指示也一样。
+4. **提取结果**：最终回复是 Claude 最后一次操作之后写的话；产出文件来自它的 `Write`、`Edit` 调用。
+5. **保持实时**：用系统原生的递归文件监听盯着这些目录，变化通过 Server-Sent Events 推送到打开的页面。
 
 ## 支持的工具
 
-| 工具 | Skill 列表 | 运行回放 | 默认目录 |
-|---|:---:|:---:|---|
-| Claude Code | ✅ | ✅ | `~/.claude/skills`、`~/.claude/plugins`，会话在 `~/.claude/projects` |
-| Codex | ✅ | ✅ | `~/.codex/skills`、`~/.agents/skills`、`~/.codex/plugins/cache` 中的缓存插件 Skill、`/etc/codex/skills`，会话在 `~/.codex/sessions` |
-| OpenCode | ✅ | ✅ | `~/.config/opencode/skills`、`~/.agents/skills`，数据在 `~/.local/share/opencode` |
-| Pi | ✅ | ✅ | `~/.pi/agent/skills`、`~/.agents/skills`、`~/.pi/agent/git` 中的包安装 Skill，会话在 `~/.pi/agent/sessions` |
+| 工具 | Skill 列表 | 运行回放 | 会话搜索 | 默认目录 |
+|---|:---:|:---:|:---:|---|
+| Claude Code | ✅ | ✅ | ✅ | `~/.claude/skills`、`~/.claude/plugins`，会话在 `~/.claude/projects` |
+| Codex | ✅ | ✅ | ✅ | `~/.codex/skills`、`~/.agents/skills`、`~/.codex/plugins/cache` 中的缓存插件 Skill、`/etc/codex/skills`，会话在 `~/.codex/sessions` |
+| OpenCode | ✅ | ✅ | ✅ | `~/.config/opencode/skills`、`~/.agents/skills`，数据在 `~/.local/share/opencode` |
+| Pi | ✅ | ✅ | ✅ | `~/.pi/agent/skills`、`~/.agents/skills`、`~/.pi/agent/git` 中的包安装 Skill，会话在 `~/.pi/agent/sessions` |
 
 Codex 的运行根据日志中可观察到的 `SKILL.md` 读取推断；未留下文件读取记录的 Skill 可能漏记。Pi 同样从会话日志中对 `SKILL.md` 的 `read` 调用推断。OpenCode 从 `opencode.db` 的 `skill` 工具记录读取运行。Node 20 还需要系统安装 `sqlite3` 命令才能读取 OpenCode 运行。
 
@@ -199,7 +204,7 @@ Codex 的运行根据日志中可观察到的 `SKILL.md` 读取推断；未留�
 ```bash
 npm run dev        # 前端热更新（:5173），API 改动自动重启
 npm run demo       # 带一个实时会话的演示数据
-npm test           # 会话解析、运行边界、设置
+npm test           # 完整会话解析、搜索、运行边界、设置
 npm run typecheck
 ```
 

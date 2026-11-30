@@ -717,6 +717,23 @@ function writeHistory() {
   }
 }
 
+/** An ordinary, skill-free conversation with matches in a message, tool input and tool output. */
+function writeSearchConversation() {
+  const sessionId = 'demo-plain-conversation'
+  const cwd = cwdOf('billing-api')
+  const base = { sessionId, cwd, isSidechain: false }
+  const at = (seconds: number) => new Date(Date.now() - 7_200_000 + seconds * 1000).toISOString()
+  const records = [
+    { ...base, type: 'user', timestamp: at(0), uuid: 'plain-u1', message: { role: 'user', content: 'Investigate payment failed without loading a skill.' } },
+    { ...base, type: 'assistant', timestamp: at(1), uuid: 'plain-a1', message: { id: 'plain-m1', role: 'assistant', content: [{ type: 'text', text: 'I will search the checkout logs directly.' }, { type: 'tool_use', id: 'plain-search', name: 'Grep', input: { pattern: 'payment failed', path: 'logs' } }] } },
+    { ...base, type: 'user', timestamp: at(2), uuid: 'plain-r1', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'plain-search', content: 'logs/checkout.log:41: payment failed: upstream timeout\nlogs/checkout.log:87: payment failed: upstream timeout' }] } },
+    { ...base, type: 'assistant', timestamp: at(3), uuid: 'plain-a2', message: { id: 'plain-m2', role: 'assistant', content: [{ type: 'text', text: 'The payment failed entries are both upstream timeouts, not validation errors.' }] } },
+  ]
+  const file = path.join(projectDir('billing-api'), `${sessionId}.jsonl`)
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, records.map((rec) => JSON.stringify(rec)).join('\n') + '\n')
+}
+
 /** One session that keeps producing skill runs in real time. */
 function startLiveSession() {
   const project: Project = 'atlas-web'
@@ -749,6 +766,7 @@ fs.mkdirSync(path.join(HOME, 'plugins'), { recursive: true })
 writeSkills()
 writeOtherAgents()
 writeHistory()
+writeSearchConversation()
 
 // Point every agent, and skill-trace's own settings file, at the demo folders.
 process.env.SKILL_TRACE_CLAUDE_HOME = HOME

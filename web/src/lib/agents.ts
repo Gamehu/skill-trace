@@ -15,6 +15,7 @@ export interface AgentInfo {
   enabled: boolean
   skills: number
   runs: number
+  sessions: number
 }
 
 /**

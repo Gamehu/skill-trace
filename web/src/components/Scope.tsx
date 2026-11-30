@@ -24,11 +24,11 @@ export function AgentTags({ agents }: { agents: AgentId[] }) {
 }
 
 /**
- * Tabs scoping Overview, Skills and Runs to one coding agent, drawn as the page's own tab bar so they
+ * Tabs scoping Overview, Sessions, Skills and Runs to one coding agent, drawn as the page's own tab bar so they
  * read as "which data" rather than as another filter. The choice lives in the URL, so it carries across
  * these pages. Counts show what each tab holds; agents switched off say so.
  */
-export function ScopeTabs({ count }: { count: 'skills' | 'runs' }) {
+export function ScopeTabs({ count }: { count: 'skills' | 'runs' | 'sessions' }) {
   const [scope, setScope] = useScope()
   const { data: agents } = useApi<AgentInfo[]>('/api/agents')
   if (!agents) return <div className="h-10 border-b border-line" />

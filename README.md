@@ -28,6 +28,10 @@ skill-trace answers them from the session logs your agent already writes. Each s
 
 ## Features
 
+### Search every conversation, then jump to the exact match
+
+The **Sessions** view searches complete Claude Code, Codex, OpenCode and Pi conversations, including sessions that never loaded a skill. Search user messages, assistant replies, tool names, inputs and outputs with a case-insensitive literal keyword. Results are grouped by session; opening one jumps to the matching event and field, highlights every occurrence, and offers previous/next navigation. With no keyword, Sessions lists your recent conversations.
+
 ### Replay a run from input to outcome
 
 Every run reads as three chapters: **what you asked**, **how it went**, and **what it delivered**. Tool calls fold into groups you can open to see each step's full input and output. **Play it back** replays the run step by step.
@@ -134,18 +138,19 @@ flowchart LR
 ```
 
 1. **Find skills.** Every enabled tool's skill folders are scanned for `SKILL.md`, along with project-level folders (`.claude/skills`, `.codex/skills`, `.opencode/skills`, `.pi/skills`, `.agents/skills`) of the projects you work in. A skill reachable through several paths, for example a symlink shared between tools, is listed once with every tag.
-2. **Find runs.** A run starts when the agent loads a skill (or you type `/skill-name`) and ends at the next skill or at a request unrelated to it. Replies that answer the skill stay in the run: after Claude asks a question, or when the reply is a short answer such as "yes" or "2". So do messages typed while it works and instructions after an interruption.
-3. **Read the outcome.** The final reply is what Claude wrote after its last action. Files come from its `Write` and `Edit` calls.
-4. **Stay live.** Folders are watched with native recursive file watching, and changes reach open pages over Server-Sent Events.
+2. **Index conversations.** Complete message and tool events are kept separately from skill runs, so Sessions also includes ordinary conversations. Keyword search is local and scans the recorded text in memory; no search service or additional index file is created.
+3. **Find runs.** A run starts when the agent loads a skill (or you type `/skill-name`) and ends at the next skill or at a request unrelated to it. Replies that answer the skill stay in the run: after Claude asks a question, or when the reply is a short answer such as "yes" or "2". So do messages typed while it works and instructions after an interruption.
+4. **Read the outcome.** The final reply is what Claude wrote after its last action. Files come from its `Write` and `Edit` calls.
+5. **Stay live.** Folders are watched with native recursive file watching, and changes reach open pages over Server-Sent Events.
 
 ## Supported tools
 
-| Tool | Skills | Run replay | Default folders |
-|---|:---:|:---:|---|
-| Claude Code | ✅ | ✅ | `~/.claude/skills`, `~/.claude/plugins`, sessions in `~/.claude/projects` |
-| Codex | ✅ | ✅ | `~/.codex/skills`, `~/.agents/skills`, cached plugin skills in `~/.codex/plugins/cache`, `/etc/codex/skills`, sessions in `~/.codex/sessions` |
-| OpenCode | ✅ | ✅ | `~/.config/opencode/skills`, `~/.agents/skills`, data in `~/.local/share/opencode` |
-| Pi | ✅ | ✅ | `~/.pi/agent/skills`, `~/.agents/skills`, package skills in `~/.pi/agent/git`, sessions in `~/.pi/agent/sessions` |
+| Tool | Skills | Run replay | Session search | Default folders |
+|---|:---:|:---:|:---:|---|
+| Claude Code | ✅ | ✅ | ✅ | `~/.claude/skills`, `~/.claude/plugins`, sessions in `~/.claude/projects` |
+| Codex | ✅ | ✅ | ✅ | `~/.codex/skills`, `~/.agents/skills`, cached plugin skills in `~/.codex/plugins/cache`, `/etc/codex/skills`, sessions in `~/.codex/sessions` |
+| OpenCode | ✅ | ✅ | ✅ | `~/.config/opencode/skills`, `~/.agents/skills`, data in `~/.local/share/opencode` |
+| Pi | ✅ | ✅ | ✅ | `~/.pi/agent/skills`, `~/.agents/skills`, package skills in `~/.pi/agent/git`, sessions in `~/.pi/agent/sessions` |
 
 Codex runs are inferred from recorded `SKILL.md` reads, so skills activated without an observable file read may be missed. Pi runs are inferred the same way, from its recorded `read` calls on `SKILL.md`. OpenCode runs use its `skill` tool records in `opencode.db`. On Node 20, OpenCode replay also needs the `sqlite3` command available.
 
@@ -199,7 +204,7 @@ Check the agent's session folder in **Settings**. Codex needs recorded `SKILL.md
 ```bash
 npm run dev        # UI with hot reload on :5173, API restarting on change
 npm run demo       # seeded demo data with one live session
-npm test           # parser, run boundaries, settings
+npm test           # conversation parsing, search, run boundaries, settings
 npm run typecheck
 ```
 
