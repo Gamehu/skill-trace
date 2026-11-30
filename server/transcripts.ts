@@ -1,16 +1,19 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { RUNNING_GRACE_MS } from './config.ts'
-import type { FileChange, HumanKind, RunDetail, RunStatus, RunTrigger, TokenUsage, ToolKind, TraceEvent } from './types.ts'
+import type { AgentId, FileChange, HumanKind, RunDetail, RunStatus, RunTrigger, SessionEvent, TokenUsage, ToolKind, TraceEvent } from './types.ts'
 
 export interface ParsedSession {
   id: string
+  agent: AgentId
   file: string
   project: string
   cwd: string | null
   mtimeMs: number
   size: number
   runs: RunDetail[]
+  /** Complete conversation events, retained independently of the skill-run parser. */
+  events: SessionEvent[]
 }
 
 type ToolEvent = Extract<TraceEvent, { type: 'tool' }>
@@ -122,6 +125,98 @@ export function promptLabel(text: string): string {
   if (text.startsWith('<task-notification>')) return 'Background task finished'
   // Pasted content arrives wrapped in tags (e.g. <pasted_content id=…>); show the content itself.
   return firstLine(text.replace(/<\/?pasted[^>]*>/g, ''), 400)
+}
+
+/** Extracts a complete Claude conversation without applying skill-run boundaries or display truncation. */
+export function parseClaudeConversation(raw: string): { cwd: string | null; events: SessionEvent[] } {
+  const events: SessionEvent[] = []
+  const tools = new Map<string, Extract<SessionEvent, { type: 'tool' }>>()
+  const usedIds = new Set<string>()
+  let cwd: string | null = null
+
+  const uniqueId = (base: string) => {
+    let id = base
+    let n = 2
+    while (usedIds.has(id)) id = `${base}-${n++}`
+    usedIds.add(id)
+    return id
+  }
+  const push = (event: SessionEvent) => {
+    event.id = uniqueId(event.id)
+    events.push(event)
+  }
+
+  for (const line of raw.split('\n')) {
+    if (!line) continue
+    let rec: any
+    try {
+      rec = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (rec.isSidechain) continue
+    if (typeof rec.cwd === 'string' && !cwd) cwd = rec.cwd
+    const at = Date.parse(rec.timestamp)
+    if (!Number.isFinite(at)) continue
+
+    if (rec.type === 'attachment' && rec.attachment?.type === 'queued_command') {
+      const a = rec.attachment
+      if (a.origin?.kind === 'human' && typeof a.prompt === 'string' && a.prompt.trim()) {
+        push({ type: 'message', id: rec.uuid ?? `attachment-${at}`, at, role: 'user', text: a.prompt.trim() })
+      }
+      continue
+    }
+
+    if (rec.type === 'user' && rec.message) {
+      const content = rec.message.content
+      const blocks: any[] = typeof content === 'string' ? [{ type: 'text', text: content }] : Array.isArray(content) ? content : []
+      for (const block of blocks) {
+        if (block.type !== 'tool_result') continue
+        const tool = tools.get(String(block.tool_use_id ?? ''))
+        if (!tool) continue
+        tool.output = blockText(block.content)
+        tool.end = at
+        tool.isError = block.is_error === true
+      }
+      const text = blocks.filter((block) => block.type === 'text').map((block) => String(block.text ?? '')).join('\n').trim()
+      if (!text || rec.isMeta || text.startsWith(SKILL_LOADED_PREFIX) || text.startsWith('<local-command') || text.startsWith('<system-reminder>') || text.startsWith('<task-notification>')) continue
+      const command = text.match(/<command-name>\/?([^<\s]+)<\/command-name>/)
+      const args = text.match(/<command-args>([\s\S]*?)<\/command-args>/)?.[1].trim()
+      push({
+        type: 'message',
+        id: rec.uuid ?? `user-${at}`,
+        at,
+        role: 'user',
+        text: command ? `/${command[1]}${args ? ` ${args}` : ''}` : text,
+      })
+      continue
+    }
+
+    if (rec.type !== 'assistant' || !rec.message) continue
+    const msg = rec.message
+    const blocks: any[] = typeof msg.content === 'string' ? [{ type: 'text', text: msg.content }] : Array.isArray(msg.content) ? msg.content : []
+    blocks.forEach((block, index) => {
+      if (block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
+        push({ type: 'message', id: `${rec.uuid ?? msg.id ?? `assistant-${at}`}-t${index}`, at, role: 'assistant', text: block.text.trim() })
+      } else if (block.type === 'tool_use') {
+        const originalId = String(block.id ?? `tool-${at}-${index}`)
+        const input = block.input && typeof block.input === 'object' ? block.input : {}
+        const tool: Extract<SessionEvent, { type: 'tool' }> = {
+          type: 'tool',
+          id: originalId,
+          at,
+          end: null,
+          name: String(block.name ?? 'tool'),
+          input: JSON.stringify(input, null, 2) ?? '',
+          output: null,
+          isError: false,
+        }
+        push(tool)
+        tools.set(originalId, tool)
+      }
+    })
+  }
+  return { cwd, events }
 }
 
 interface Builder {
@@ -539,17 +634,20 @@ export async function parseSessionFile(file: string, force = false): Promise<Par
   const id = path.basename(file, '.jsonl')
   const project = path.basename(path.dirname(file))
   const hasSkills = SKILL_MARKERS.some((m) => raw.includes(m))
-  const { runs, cwd } = hasSkills
-    ? parseTranscript(raw, { sessionId: id, project, mtimeMs: stat.mtimeMs })
-    : { runs: [], cwd: raw.match(/"cwd":"((?:[^"\\]|\\.)*)"/)?.[1] ?? null }
+  const conversation = parseClaudeConversation(raw)
+  const parsed = hasSkills ? parseTranscript(raw, { sessionId: id, project, mtimeMs: stat.mtimeMs }) : null
+  const cwd = parsed?.cwd ?? conversation.cwd
+  const runs = parsed?.runs ?? []
   const session: ParsedSession = {
     id,
+    agent: 'claude-code',
     file,
     project: cwd ? path.basename(cwd) : project,
     cwd,
     mtimeMs: stat.mtimeMs,
     size: stat.size,
     runs,
+    events: conversation.events,
   }
   for (const r of runs) r.project = session.project
   cache.set(file, session)

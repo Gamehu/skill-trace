@@ -185,6 +185,64 @@ export interface RunDetail extends RunSummary {
   events: TraceEvent[]
 }
 
+/** One searchable entry in a complete agent conversation, including sessions that never loaded a skill. */
+export type SessionEvent =
+  | { type: 'message'; id: string; at: number; role: 'user' | 'assistant'; text: string }
+  | {
+      type: 'tool'
+      id: string
+      at: number
+      end: number | null
+      name: string
+      input: string
+      output: string | null
+      isError: boolean
+    }
+
+export interface SessionSummary {
+  /** Agent-prefixed public identity; the original id remains available as sessionId. */
+  id: string
+  sessionId: string
+  agent: AgentId
+  project: string
+  cwd: string | null
+  startedAt: number
+  updatedAt: number
+  eventCount: number
+  runCount: number
+  preview: string | null
+}
+
+export type SessionMatchField = 'text' | 'name' | 'input' | 'output'
+
+export interface SessionMatch {
+  eventId: string
+  field: SessionMatchField
+  snippet: string
+}
+
+export interface SessionSearchResult {
+  session: SessionSummary
+  matches: SessionMatch[]
+  /** All matching event fields, including those beyond the returned preview limit. */
+  totalMatches: number
+}
+
+export interface SessionsPayload {
+  query: string
+  sessions: SessionSearchResult[]
+  totalSessions: number
+  totalMatches: number
+  /** True when the query has more sessions or the empty query has more recent sessions than returned. */
+  limited: boolean
+}
+
+export interface SessionDetail extends SessionSummary {
+  events: SessionEvent[]
+  /** Every matching event field when a query was supplied, otherwise empty. */
+  matches: SessionMatch[]
+}
+
 export interface DayBucket {
   day: string
   runs: number

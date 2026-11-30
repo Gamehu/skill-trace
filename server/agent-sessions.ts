@@ -4,12 +4,12 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { RUNNING_GRACE_MS } from './config.ts'
 import { asksForInput, clip, firstLine, isShortAnswer, newRun, plainSummary, toolKind, toolShape, type ParsedSession } from './transcripts.ts'
-import type { FileChange, HumanKind, RunDetail, RunStatus, TokenUsage, ToolKind, TraceEvent } from './types.ts'
+import type { FileChange, HumanKind, RunDetail, RunStatus, SessionEvent, TokenUsage, ToolKind, TraceEvent } from './types.ts'
 
 type ToolEvent = Extract<TraceEvent, { type: 'tool' }>
 
 const MAX_PROMPT = 8_000
-/** Generous cap on the sqlite3 CLI's JSON output; each text column is already cut to 20 000 characters in SQL. */
+/** Generous cap on one sqlite3 CLI batch; complete sessions are queried in groups to bound the output. */
 const SQLITE_MAX_BUFFER = 128 * 1024 * 1024
 const execFileAsync = promisify(execFile)
 
@@ -158,6 +158,60 @@ function codexUserText(text: string): string | null {
   }
   if (/^<([\w-]+)[^>]*>[\s\S]*<\/\1>$/.test(text)) return null
   return text
+}
+
+/** Extracts every searchable Codex message and tool call, including rollouts without skills. */
+export function parseCodexConversation(raw: string): { cwd: string | null; events: SessionEvent[] } {
+  const events: SessionEvent[] = []
+  const tools = new Map<string, Extract<SessionEvent, { type: 'tool' }>>()
+  const usedIds = new Set<string>()
+  let cwd: string | null = null
+  const push = (event: SessionEvent) => {
+    const base = event.id
+    let n = 2
+    while (usedIds.has(event.id)) event.id = `${base}-${n++}`
+    usedIds.add(event.id)
+    events.push(event)
+  }
+
+  for (const line of raw.split('\n')) {
+    if (!line) continue
+    let rec: any
+    try {
+      rec = JSON.parse(line)
+    } catch {
+      continue
+    }
+    const at = Date.parse(rec.timestamp)
+    if (!Number.isFinite(at)) continue
+    const p = rec.payload ?? {}
+    if (rec.type === 'session_meta') {
+      if (typeof p.cwd === 'string') cwd = p.cwd
+      continue
+    }
+    if (rec.type !== 'response_item') continue
+
+    if (p.type === 'message' && (p.role === 'user' || p.role === 'assistant')) {
+      const recorded = messageText(p.content).trim()
+      const text = p.role === 'user' ? codexUserText(recorded) : recorded
+      if (text) push({ type: 'message', id: p.id ?? `${p.role}-${at}`, at, role: p.role, text })
+    } else if (p.type === 'custom_tool_call' || p.type === 'function_call') {
+      const callId = String(p.call_id ?? p.id ?? `call-${at}`)
+      const tool: Extract<SessionEvent, { type: 'tool' }> = {
+        type: 'tool', id: callId, at, end: null, name: String(p.name ?? 'tool'),
+        input: asText(p.input ?? p.arguments), output: null, isError: false,
+      }
+      push(tool)
+      tools.set(callId, tool)
+    } else if (p.type === 'custom_tool_call_output' || p.type === 'function_call_output') {
+      const tool = tools.get(String(p.call_id ?? ''))
+      if (!tool) continue
+      tool.output = asText(p.output)
+      tool.end = at
+      tool.isError = p.is_error === true
+    }
+  }
+  return { cwd, events }
 }
 
 // Codex has no dedicated Skill tool. A recorded read of SKILL.md is the observable activation.
@@ -447,18 +501,20 @@ export async function parseCodexFile(file: string): Promise<ParsedSession | null
     return null
   }
   const id = path.basename(file, '.jsonl')
-  // Cheap pre-check: rollouts that never touch a SKILL.md are not JSON-parsed.
-  const parsed = raw.includes('/SKILL.md')
-    ? parseCodexTranscript(raw, { sessionId: id, mtimeMs: stat.mtimeMs })
-    : { runs: [], cwd: raw.match(/"cwd":"((?:[^"\\]|\\.)*)"/)?.[1] ?? null }
+  const conversation = parseCodexConversation(raw)
+  // Run detection keeps its cheap pre-check; conversation search still reads ordinary rollouts.
+  const parsed = raw.includes('/SKILL.md') ? parseCodexTranscript(raw, { sessionId: id, mtimeMs: stat.mtimeMs }) : null
+  const cwd = parsed?.cwd ?? conversation.cwd
   const session: ParsedSession = {
     id,
+    agent: 'codex',
     file,
-    project: parsed.cwd ? path.basename(parsed.cwd) : id,
-    cwd: parsed.cwd,
+    project: cwd ? path.basename(cwd) : id,
+    cwd,
     mtimeMs: stat.mtimeMs,
     size: stat.size,
-    runs: parsed.runs,
+    runs: parsed?.runs ?? [],
+    events: conversation.events,
   }
   codexCache.set(file, session)
   return session
@@ -485,6 +541,66 @@ export async function loadCodexSessions(roots: string[]): Promise<ParsedSession[
 
 /** The words in a Pi user message; content is a string or a list of text blocks. */
 const piUserText = (m: any) => (typeof m.content === 'string' ? m.content : messageText(m.content)).trim()
+
+/** Extracts every searchable Pi message and tool call, including sessions without skills. */
+export function parsePiConversation(raw: string): { cwd: string | null; events: SessionEvent[] } {
+  const events: SessionEvent[] = []
+  const tools = new Map<string, Extract<SessionEvent, { type: 'tool' }>>()
+  const usedIds = new Set<string>()
+  let cwd: string | null = null
+  const push = (event: SessionEvent) => {
+    const base = event.id
+    let n = 2
+    while (usedIds.has(event.id)) event.id = `${base}-${n++}`
+    usedIds.add(event.id)
+    events.push(event)
+  }
+
+  for (const line of raw.split('\n')) {
+    if (!line) continue
+    let rec: any
+    try {
+      rec = JSON.parse(line)
+    } catch {
+      continue
+    }
+    const at = Date.parse(rec.timestamp)
+    if (!Number.isFinite(at)) continue
+    if (rec.type === 'session') {
+      if (typeof rec.cwd === 'string') cwd = rec.cwd
+      continue
+    }
+    if (rec.type !== 'message') continue
+    const m = rec.message ?? {}
+
+    if (m.role === 'user') {
+      const text = piUserText(m)
+      if (text) push({ type: 'message', id: rec.id ?? `user-${at}`, at, role: 'user', text })
+    } else if (m.role === 'assistant') {
+      const blocks: any[] = Array.isArray(m.content) ? m.content : []
+      blocks.forEach((block, index) => {
+        if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
+          push({ type: 'message', id: `${rec.id ?? `assistant-${at}`}-t${index}`, at, role: 'assistant', text: block.text.trim() })
+        } else if (block?.type === 'toolCall') {
+          const callId = String(block.id ?? `call-${at}-${index}`)
+          const tool: Extract<SessionEvent, { type: 'tool' }> = {
+            type: 'tool', id: callId, at, end: null, name: String(block.name ?? 'tool'),
+            input: asText(block.arguments), output: null, isError: false,
+          }
+          push(tool)
+          tools.set(callId, tool)
+        }
+      })
+    } else if (m.role === 'toolResult') {
+      const tool = tools.get(String(m.toolCallId ?? ''))
+      if (!tool) continue
+      tool.output = messageText(m.content)
+      tool.end = typeof m.durationMs === 'number' ? tool.at + m.durationMs : at
+      tool.isError = m.isError === true
+    }
+  }
+  return { cwd, events }
+}
 
 /**
  * Finds the skill runs in one Pi session log. Pi loads a skill by reading its SKILL.md with the read
@@ -698,18 +814,20 @@ export async function parsePiFile(file: string): Promise<ParsedSession | null> {
     return null
   }
   const id = path.basename(file, '.jsonl')
-  // Cheap pre-check: sessions that never touch a SKILL.md are not JSON-parsed.
-  const parsed = raw.includes('/SKILL.md')
-    ? parsePiTranscript(raw, { sessionId: id, mtimeMs: stat.mtimeMs })
-    : { runs: [], cwd: raw.match(/"cwd":"((?:[^"\\]|\\.)*)"/)?.[1] ?? null }
+  const conversation = parsePiConversation(raw)
+  // Run detection keeps its cheap pre-check; conversation search still reads ordinary sessions.
+  const parsed = raw.includes('/SKILL.md') ? parsePiTranscript(raw, { sessionId: id, mtimeMs: stat.mtimeMs }) : null
+  const cwd = parsed?.cwd ?? conversation.cwd
   const session: ParsedSession = {
     id,
+    agent: 'pi',
     file,
-    project: parsed.cwd ? path.basename(parsed.cwd) : id,
-    cwd: parsed.cwd,
+    project: cwd ? path.basename(cwd) : id,
+    cwd,
     mtimeMs: stat.mtimeMs,
     size: stat.size,
-    runs: parsed.runs,
+    runs: parsed?.runs ?? [],
+    events: conversation.events,
   }
   piCache.set(file, session)
   return session
@@ -807,8 +925,8 @@ export function parseOpenCodeRows(rows: OpenCodeRow[], dbPath: string, mtimeMs: 
   for (const row of rows) {
     let session = sessions.get(row.sessionId)
     if (!session) {
-      session = { id: row.sessionId, file: `${dbPath}#${row.sessionId}`, project: row.cwd ? path.basename(row.cwd) : row.sessionId,
-        cwd: row.cwd, mtimeMs, size: 0, runs: [] }
+      session = { id: row.sessionId, agent: 'opencode', file: `${dbPath}#${row.sessionId}`, project: row.cwd ? path.basename(row.cwd) : row.sessionId,
+        cwd: row.cwd, mtimeMs, size: 0, runs: [], events: [] }
       sessions.set(row.sessionId, session)
     }
     lastAt.set(row.sessionId, Math.max(lastAt.get(row.sessionId) ?? 0, row.at, row.end ?? 0))
@@ -817,6 +935,7 @@ export function parseOpenCodeRows(rows: OpenCodeRow[], dbPath: string, mtimeMs: 
     if (row.role === 'user') {
       const text = row.type === 'text' && !row.synthetic ? row.text?.trim() : ''
       if (!text) continue
+      session.events.push({ type: 'message', id: row.id, at: row.at, role: 'user', text })
       const run = active.get(row.sessionId)
       // OpenCode queues what is typed while it works, so every user message comes after the agent stopped.
       if (run && continuesRun(run, text)) human(run, row.at, 'reply', text)
@@ -826,6 +945,15 @@ export function parseOpenCodeRows(rows: OpenCodeRow[], dbPath: string, mtimeMs: 
       }
       continue
     }
+    if (row.role === 'assistant' && row.type === 'text' && row.text?.trim()) {
+      session.events.push({ type: 'message', id: row.id, at: row.at, role: 'assistant', text: row.text.trim() })
+    } else if (row.type === 'tool' && row.tool) {
+      session.events.push({
+        type: 'tool', id: row.id, at: row.start ?? row.at, end: row.end, name: row.tool,
+        input: row.input ?? '', output: row.output, isError: row.status === 'error',
+      })
+    }
+
     if (row.type === 'tool' && row.tool === 'skill' && row.name) {
       close(row.sessionId, 'done')
       const prompt = prompts.get(row.sessionId) ?? null
@@ -843,7 +971,7 @@ export function parseOpenCodeRows(rows: OpenCodeRow[], dbPath: string, mtimeMs: 
         startedAt: row.start ?? row.at,
         model: row.model,
       })
-      run.loaded = row.output
+      run.loaded = clip(row.output ?? '') || null
       if (row.status === 'error') run.errors++
       countTokens(run, row)
       active.set(row.sessionId, run)
@@ -862,9 +990,9 @@ export function parseOpenCodeRows(rows: OpenCodeRow[], dbPath: string, mtimeMs: 
         name: row.tool,
         kind: kindOf(row.tool),
         summary: firstLine(row.title ?? row.tool),
-        input: row.input ?? '',
+        input: clip(row.input ?? ''),
         filePath: row.filePath ?? undefined,
-        output: row.output,
+        output: row.output === null ? null : clip(row.output),
         isError: row.status === 'error',
         start: row.start ?? row.at,
         end: row.end,
@@ -886,9 +1014,6 @@ export function parseOpenCodeRows(rows: OpenCodeRow[], dbPath: string, mtimeMs: 
  * `state.input.name` to `state.metadata.name`, and per-part timing to the message's `time.completed`.
  */
 const OPEN_CODE_QUERY = `
-WITH skilled AS (
-  SELECT DISTINCT session_id FROM session_message WHERE instr(data, '"name":"skill"') > 0
-)
 SELECT m.session_id AS sessionId,
   COALESCE(json_extract(j.value, '$.id'), m.id || ':' || printf('%04d', j.key)) AS id,
   m.id AS messageId,
@@ -899,10 +1024,10 @@ SELECT m.session_id AS sessionId,
   json_extract(j.value, '$.name') AS tool,
   COALESCE(json_extract(j.value, '$.state.metadata.name'), json_extract(j.value, '$.state.input.name'), json_extract(j.value, '$.state.input.id')) AS name,
   json_extract(j.value, '$.state.title') AS title,
-  substr(json_extract(j.value, '$.state.input'), 1, 20000) AS input,
+  json_extract(j.value, '$.state.input') AS input,
   json_extract(j.value, '$.state.input.filePath') AS filePath,
-  substr(COALESCE(json_extract(j.value, '$.state.output'), json_extract(j.value, '$.state.content[0].text'), json_extract(j.value, '$.state.content.text')), 1, 20000) AS output,
-  substr(json_extract(j.value, '$.text'), 1, 20000) AS text,
+  COALESCE(json_extract(j.value, '$.state.output'), json_extract(j.value, '$.state.content[0].text'), json_extract(j.value, '$.state.content.text')) AS output,
+  json_extract(j.value, '$.text') AS text,
   json_extract(j.value, '$.synthetic') AS synthetic,
   json_extract(j.value, '$.state.status') AS status,
   json_extract(j.value, '$.state.time.start') AS start,
@@ -915,36 +1040,31 @@ SELECT m.session_id AS sessionId,
   json_extract(m.data, '$.tokens.cache.read') AS cacheReadTokens,
   json_extract(m.data, '$.tokens.cache.write') AS cacheWriteTokens
 FROM session_message m
-JOIN skilled k ON k.session_id = m.session_id
 JOIN session_v2 s ON s.id = m.session_id, json_each(m.data, '$.content') AS j
-WHERE json_type(m.data, '$.content') = 'array' AND json_extract(j.value, '$.type') IN ('text', 'tool')
+WHERE /* SESSION_FILTER */ json_type(m.data, '$.content') = 'array' AND json_extract(j.value, '$.type') IN ('text', 'tool')
 
 UNION ALL
 
 SELECT m.session_id, m.id || ':u', m.id, m.time_created, s.directory, 'user', 'text',
   NULL, NULL, NULL, NULL, NULL, NULL,
-  substr(json_extract(m.data, '$.text'), 1, 20000),
+  json_extract(m.data, '$.text'),
   NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
 FROM session_message m
-JOIN skilled k ON k.session_id = m.session_id
 JOIN session_v2 s ON s.id = m.session_id
-WHERE json_type(m.data, '$.content') IS NULL AND json_type(m.data, '$.text') = 'text'
+WHERE /* SESSION_FILTER */ json_type(m.data, '$.content') IS NULL AND json_type(m.data, '$.text') = 'text'
 ORDER BY sessionId, at, id`
 
 /** Same shape from the pre-migration schema, whose `message`/`part` tables stopped receiving writes. */
 const OPEN_CODE_QUERY_LEGACY = `
-WITH skilled AS (
-  SELECT DISTINCT session_id FROM part WHERE json_extract(data, '$.tool') = 'skill'
-)
 SELECT p.session_id AS sessionId, p.id, p.message_id AS messageId, p.time_created AS at,
   s.directory AS cwd, json_extract(m.data, '$.role') AS role,
   json_extract(p.data, '$.type') AS type, json_extract(p.data, '$.tool') AS tool,
   json_extract(p.data, '$.state.input.name') AS name,
   json_extract(p.data, '$.state.title') AS title,
-  substr(json_extract(p.data, '$.state.input'), 1, 20000) AS input,
+  json_extract(p.data, '$.state.input') AS input,
   json_extract(p.data, '$.state.input.filePath') AS filePath,
-  substr(json_extract(p.data, '$.state.output'), 1, 20000) AS output,
-  substr(json_extract(p.data, '$.text'), 1, 20000) AS text,
+  json_extract(p.data, '$.state.output') AS output,
+  json_extract(p.data, '$.text') AS text,
   json_extract(p.data, '$.synthetic') AS synthetic,
   json_extract(p.data, '$.state.status') AS status,
   json_extract(p.data, '$.state.time.start') AS start,
@@ -956,10 +1076,10 @@ SELECT p.session_id AS sessionId, p.id, p.message_id AS messageId, p.time_create
   json_extract(m.data, '$.tokens.output') AS outputTokens,
   json_extract(m.data, '$.tokens.cache.read') AS cacheReadTokens,
   json_extract(m.data, '$.tokens.cache.write') AS cacheWriteTokens
-FROM part p JOIN skilled k ON k.session_id = p.session_id
+FROM part p
 JOIN message m ON m.id = p.message_id
 JOIN session_v2 s ON s.id = p.session_id
-WHERE json_extract(p.data, '$.type') IN ('text', 'tool')
+WHERE /* SESSION_FILTER */ json_extract(p.data, '$.type') IN ('text', 'tool')
 ORDER BY p.session_id, p.time_created, p.id`
 
 /** File name of OpenCode's session database inside its data folder. */
@@ -972,30 +1092,50 @@ const loadSqlite = () => (sqliteModule ??= import('node:sqlite').catch(() => nul
 const warned = new Set<string>()
 
 /** New-schema sessions supersede the migrated legacy tables; older OpenCode only has the legacy ones. */
-const openCodeQueryFor = (tables: string[]) => (tables.includes('session_message') ? OPEN_CODE_QUERY : OPEN_CODE_QUERY_LEGACY)
+const openCodeQueryFor = (tables: string[], sessionIds: string[]) => {
+  const base = tables.includes('session_message') ? OPEN_CODE_QUERY : OPEN_CODE_QUERY_LEGACY
+  const quoted = sessionIds.map((id) => `'${id.replaceAll("'", "''")}'`).join(',')
+  return base.replaceAll('/* SESSION_FILTER */', `session_id IN (${quoted}) AND `)
+}
 
 const TABLES_QUERY = `SELECT name FROM sqlite_master WHERE type = 'table'`
+const SESSION_IDS_QUERY = `SELECT id FROM session_v2 ORDER BY id`
+const OPEN_CODE_BATCH_SIZE = 20
 
-async function queryOpenCode(dbPath: string): Promise<OpenCodeRow[]> {
+async function queryOpenCode(dbPath: string, mtimeMs: number): Promise<ParsedSession[]> {
   const sqlite = await loadSqlite()
+  const out: ParsedSession[] = []
   if (sqlite) {
     const db = new sqlite.DatabaseSync(dbPath, { readOnly: true })
     try {
       const tables = (db.prepare(TABLES_QUERY).all() as { name: string }[]).map((r) => r.name)
-      return db.prepare(openCodeQueryFor(tables)).all() as unknown as OpenCodeRow[]
+      const ids = (db.prepare(SESSION_IDS_QUERY).all() as { id: string }[]).map((r) => r.id)
+      for (let i = 0; i < ids.length; i += OPEN_CODE_BATCH_SIZE) {
+        const rows = db.prepare(openCodeQueryFor(tables, ids.slice(i, i + OPEN_CODE_BATCH_SIZE))).all() as unknown as OpenCodeRow[]
+        out.push(...parseOpenCodeRows(rows, dbPath, mtimeMs))
+      }
     } finally {
       db.close()
     }
+    return out
   }
+
   // Without node:sqlite, fall back to the sqlite3 CLI that macOS and many Linux installs provide.
-  const tables = await execFileAsync('sqlite3', ['-readonly', '-json', dbPath, TABLES_QUERY], { maxBuffer: SQLITE_MAX_BUFFER })
-  const names = (JSON.parse(tables.stdout.trim() || '[]') as { name: string }[]).map((r) => r.name)
-  const { stdout } = await execFileAsync('sqlite3', ['-readonly', '-json', dbPath, openCodeQueryFor(names)], { maxBuffer: SQLITE_MAX_BUFFER })
-  return stdout.trim() ? (JSON.parse(stdout) as OpenCodeRow[]) : []
+  const query = async (sql: string): Promise<unknown[]> => {
+    const { stdout } = await execFileAsync('sqlite3', ['-readonly', '-json', dbPath, sql], { maxBuffer: SQLITE_MAX_BUFFER })
+    return stdout.trim() ? JSON.parse(stdout) as unknown[] : []
+  }
+  const tables = (await query(TABLES_QUERY) as { name: string }[]).map((r) => r.name)
+  const ids = (await query(SESSION_IDS_QUERY) as { id: string }[]).map((r) => r.id)
+  for (let i = 0; i < ids.length; i += OPEN_CODE_BATCH_SIZE) {
+    const rows = await query(openCodeQueryFor(tables, ids.slice(i, i + OPEN_CODE_BATCH_SIZE))) as OpenCodeRow[]
+    out.push(...parseOpenCodeRows(rows, dbPath, mtimeMs))
+  }
+  return out
 }
 
 /**
- * Reads the skill sessions in one OpenCode database (OpenCode 1.x keeps them in SQLite).
+ * Reads all sessions in one OpenCode database (OpenCode 1.x keeps them in SQLite).
  *
  * @param dbPath - Path of `opencode.db`.
  * @returns Its sessions; an empty list when the database does not exist; null when it cannot be read
@@ -1005,7 +1145,7 @@ export async function loadOpenCodeDb(dbPath: string): Promise<ParsedSession[] | 
   const stat = await fs.stat(dbPath).catch(() => null)
   if (!stat) return []
   try {
-    return parseOpenCodeRows(await queryOpenCode(dbPath), dbPath, stat.mtimeMs)
+    return await queryOpenCode(dbPath, stat.mtimeMs)
   } catch (err) {
     const message = `skill-trace: cannot read OpenCode sessions from ${dbPath}: ${err instanceof Error ? err.message : String(err)}`
     if (!warned.has(message)) {
@@ -1020,7 +1160,7 @@ export async function loadOpenCodeDb(dbPath: string): Promise<ParsedSession[] | 
  * Loads the OpenCode database in each data folder. One unreadable database does not stop the others.
  *
  * @param roots - OpenCode data folders in effect.
- * @returns Every skill session found.
+ * @returns Every readable session found.
  */
 export async function loadOpenCodeSessions(roots: string[]): Promise<ParsedSession[]> {
   const loaded = await Promise.all(roots.map((root) => loadOpenCodeDb(path.join(root, OPENCODE_DB))))

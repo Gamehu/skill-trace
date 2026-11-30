@@ -3,7 +3,8 @@ import path from 'node:path'
 import { AGENT_IDS, detectDefaults, getSettings, resolvePath, settingsFile } from './settings.ts'
 import { listSkillFiles, parseSkillMarkdown, readSkill, scanSkills, type SkillEntry } from './skills.ts'
 import { loadCodexSessions, loadOpenCodeDb, loadOpenCodeSessions, loadPiSessions, OPENCODE_DB, parseCodexFile, parsePiFile } from './agent-sessions.ts'
-import { listSessionFiles, loadAllSessions, parseSessionFile, type ParsedSession } from './transcripts.ts'
+import { firstLine, listSessionFiles, loadAllSessions, parseSessionFile, type ParsedSession } from './transcripts.ts'
+import { findSessionMatches } from './session-search.ts'
 import type {
   AgentId,
   AgentScope,
@@ -13,6 +14,9 @@ import type {
   PathStatus,
   RunDetail,
   RunSummary,
+  SessionDetail,
+  SessionsPayload,
+  SessionSummary,
   SettingsPayload,
   SkillDetail,
   SkillStats,
@@ -116,9 +120,15 @@ class Store {
 
       const runsBefore = new Map(before.map((s) => [s.id, JSON.stringify(s.runs.map(fingerprint))]))
       const runsAfter = new Map(after.map((s) => [s.id, JSON.stringify(s.runs.map(fingerprint))]))
-      const changed = [...new Set([...runsBefore.keys(), ...runsAfter.keys()])].filter((id) => (runsBefore.get(id) ?? '[]') !== (runsAfter.get(id) ?? '[]'))
+      const conversationsBefore = new Map(before.map((s) => [s.id, JSON.stringify([s.cwd, s.events])]))
+      const conversationsAfter = new Map(after.map((s) => [s.id, JSON.stringify([s.cwd, s.events])]))
+      const ids = [...new Set([...runsBefore.keys(), ...runsAfter.keys()])]
+      const runChanges = ids.filter((id) => (runsBefore.get(id) ?? '[]') !== (runsAfter.get(id) ?? '[]'))
+      const changed = ids.filter((id) =>
+        (runsBefore.get(id) ?? '[]') !== (runsAfter.get(id) ?? '[]') ||
+        (conversationsBefore.get(id) ?? '[]') !== (conversationsAfter.get(id) ?? '[]'))
       const newProject = after.some((s) => s.cwd && !before.find((b) => b.id === s.id)?.cwd)
-      if (changed.length || newProject) await this.reindex()
+      if (runChanges.length || newProject) await this.reindex()
       return changed
     })
   }
@@ -267,6 +277,7 @@ class Store {
       enabled: settings.agents[id].enabled,
       skills: this.visibleSkills(id).length,
       runs: this.visibleRuns(id).length,
+      sessions: [...this.sessions.values()].filter((s) => s.agent === id).length,
     }))
   }
 
@@ -283,6 +294,43 @@ class Store {
 
   getRun(id: string): RunDetail | null {
     return this.runById.get(id) ?? null
+  }
+
+  /** Recent sessions, or literal keyword matches across every session in the agent scope. */
+  listSessions(filter: { query?: string; scope?: AgentScope } = {}): SessionsPayload {
+    const query = (filter.query ?? '').trim()
+    const scope = filter.scope ?? null
+    const sessions = [...this.sessions.values()].filter((s) => !scope || s.agent === scope)
+    if (!query) {
+      const recent = sessions.map((s) => ({ session: sessionSummary(s), matches: [], totalMatches: 0 }))
+        .sort((a, b) => b.session.updatedAt - a.session.updatedAt)
+      return {
+        query, sessions: recent.slice(0, 500), totalSessions: recent.length, totalMatches: 0, limited: recent.length > 500,
+      }
+    }
+
+    const results = []
+    let totalMatches = 0
+    for (const session of sessions) {
+      const found = findSessionMatches(session.events, query, 20)
+      if (!found.total) continue
+      totalMatches += found.total
+      results.push({ session: sessionSummary(session), matches: found.matches, totalMatches: found.total })
+    }
+    results.sort((a, b) => b.session.updatedAt - a.session.updatedAt)
+    return {
+      query, sessions: results.slice(0, 100), totalSessions: results.length, totalMatches, limited: results.length > 100,
+    }
+  }
+
+  getSession(id: string, query = ''): SessionDetail | null {
+    const session = [...this.sessions.values()].find((s) => sessionId(s) === id)
+    if (!session) return null
+    return {
+      ...sessionSummary(session),
+      events: session.events,
+      matches: findSessionMatches(session.events, query).matches,
+    }
   }
 
   /** Returns each project-level skills directory (`.claude/skills`, `.codex/skills`, …) that holds at least one skill. */
@@ -428,6 +476,32 @@ function toSummary(s: SkillEntry, runs: RunDetail[]): SkillSummary {
     dir: s.dir || null,
     stats: stats(runs),
     spark: dayBuckets(runs, 14).map((d) => d.runs),
+  }
+}
+
+function sessionId(s: ParsedSession) {
+  return `${s.agent}:${s.id}`
+}
+
+function sessionSummary(s: ParsedSession): SessionSummary {
+  const startedAt = s.events.reduce((min, e) => Math.min(min, e.at), Number.POSITIVE_INFINITY)
+  const updatedAt = s.events.reduce((max, e) => Math.max(max, e.type === 'tool' ? (e.end ?? e.at) : e.at), 0)
+  const previewEvent = s.events.find((e) => e.type === 'message' && e.role === 'user') ??
+    s.events.find((e) => e.type === 'message' && e.role === 'assistant')
+  const preview = previewEvent?.type === 'message'
+    ? firstLine(previewEvent.text)
+    : s.events[0]?.type === 'tool' ? s.events[0].name : null
+  return {
+    id: sessionId(s),
+    sessionId: s.id,
+    agent: s.agent,
+    project: s.project,
+    cwd: s.cwd,
+    startedAt: Number.isFinite(startedAt) ? startedAt : s.mtimeMs,
+    updatedAt: updatedAt || s.mtimeMs,
+    eventCount: s.events.length,
+    runCount: s.runs.length,
+    preview,
   }
 }
 

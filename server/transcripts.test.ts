@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parseTranscript, promptLabel } from './transcripts.ts'
+import { parseClaudeConversation, parseTranscript, promptLabel } from './transcripts.ts'
 
 const T0 = Date.parse('2026-10-16T08:00:00Z')
 const at = (s: number) => new Date(T0 + s * 1000).toISOString()
@@ -248,4 +248,28 @@ test('a skill that stopped to ask is waiting while the session is fresh', () => 
   const raw = jsonl(assistant(1, 'm1', [toolUse('s', 'Skill', { skill: 'x' })]), assistant(2, 'm2', [{ type: 'text', text: '要我直接提交吗？' }], 'end_turn'))
   assert.equal(parseTranscript(raw, { sessionId: 's1', project: 'app', mtimeMs: T0, now: T0 + 5000 }).runs[0].status, 'waiting')
   assert.equal(parse(raw).runs[0].status, 'done')
+})
+
+test('a complete Claude conversation includes ordinary messages and full tool text without a skill', () => {
+  const longOutput = `${'x'.repeat(20_100)} needle at the end`
+  const { cwd, events } = parseClaudeConversation(jsonl(
+    human(0, 'find the payment failure'),
+    assistant(1, 'm1', [{ type: 'text', text: 'I will inspect the logs.' }, toolUse('t1', 'Bash', { command: 'tail app.log' })]),
+    result(2, 't1', longOutput),
+    meta(3, '<system-reminder>not a human message</system-reminder>'),
+    '{malformed',
+  ))
+  assert.equal(cwd, '/work/app')
+  assert.deepEqual(events.map((e) => [e.type, e.type === 'message' ? e.role : e.name]), [
+    ['message', 'user'],
+    ['message', 'assistant'],
+    ['tool', 'Bash'],
+  ])
+  const tool = events[2]
+  assert.equal(tool.type, 'tool')
+  if (tool.type === 'tool') {
+    assert.equal(tool.end, T0 + 2000)
+    assert.equal(tool.output, longOutput)
+    assert.ok(tool.input.includes('tail app.log'))
+  }
 })

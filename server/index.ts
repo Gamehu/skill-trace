@@ -62,6 +62,19 @@ app.get('/api/runs/:id', (c) => {
   return run ? c.json(run) : c.json({ error: 'not found' }, 404)
 })
 
+app.get('/api/sessions', (c) => {
+  const query = (c.req.query('q') ?? '').trim()
+  if (query.length > 200) return c.json({ error: 'Search queries are limited to 200 characters.' }, 400)
+  return c.json(store.listSessions({ query, scope: scopeOf(c) }))
+})
+
+app.get('/api/sessions/:id', (c) => {
+  const query = (c.req.query('q') ?? '').trim()
+  if (query.length > 200) return c.json({ error: 'Search queries are limited to 200 characters.' }, 400)
+  const session = store.getSession(c.req.param('id'), query)
+  return session ? c.json(session) : c.json({ error: 'not found' }, 404)
+})
+
 app.get('/api/settings', async (c) => c.json(await store.settingsPayload()))
 
 /**

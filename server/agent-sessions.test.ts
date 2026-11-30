@@ -3,7 +3,8 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { loadCodexSessions, loadOpenCodeDb, loadPiSessions, parseCodexTranscript, parseOpenCodeRows, parsePiTranscript, type OpenCodeRow } from './agent-sessions.ts'
+import { loadCodexSessions, loadOpenCodeDb, loadPiSessions, parseCodexConversation, parseCodexTranscript, parseOpenCodeRows, parsePiConversation, parsePiTranscript, type OpenCodeRow } from './agent-sessions.ts'
+import { findSessionMatches } from './session-search.ts'
 
 const T0 = Date.parse('2026-10-20T08:00:00Z')
 const timestamp = (seconds: number) => new Date(T0 + seconds * 1000).toISOString()
@@ -196,6 +197,25 @@ test('Codex rollouts that cannot be read are skipped', { skip: process.getuid?.(
   assert.deepEqual(sessions.map((s) => s.file), [readable])
 })
 
+test('a complete Codex conversation includes ordinary messages and untruncated tool output', () => {
+  const longOutput = `${'y'.repeat(20_100)} codex needle`
+  const { cwd, events } = parseCodexConversation([
+    codex(0, 'session_meta', { cwd: '/work/plain' }),
+    user(1, 'find the timeout'),
+    codex(2, 'response_item', { type: 'function_call', call_id: 'search', name: 'exec_command', arguments: '{"cmd":"rg timeout"}' }),
+    output(3, 'search', longOutput),
+    said(4, 'Found it.'),
+  ].join('\n'))
+  assert.equal(cwd, '/work/plain')
+  assert.deepEqual(events.map((e) => e.type), ['message', 'tool', 'message'])
+  const tool = events[1]
+  assert.equal(tool.type, 'tool')
+  if (tool.type === 'tool') {
+    assert.equal(tool.output, longOutput)
+    assert.equal(tool.end, T0 + 3000)
+  }
+})
+
 const row = (seconds: number, overrides: Partial<OpenCodeRow>): OpenCodeRow => ({
   sessionId: 's1', id: `p${seconds}`, messageId: `m${seconds}`, at: T0 + seconds * 1000,
   cwd: '/work/app', role: 'assistant', type: 'text', tool: null, name: null, title: null,
@@ -206,6 +226,21 @@ const row = (seconds: number, overrides: Partial<OpenCodeRow>): OpenCodeRow => (
 })
 const skillCall = (seconds: number, overrides: Partial<OpenCodeRow> = {}) =>
   row(seconds, { id: `skill${seconds}`, type: 'tool', tool: 'skill', name: 'charts', start: T0 + seconds * 1000, output: '# Charts', status: 'completed', ...overrides })
+
+test('OpenCode conversations without skills retain complete searchable events', () => {
+  const longOutput = `${'o'.repeat(20_100)} opencode needle`
+  const [session] = parseOpenCodeRows([
+    row(0, { role: 'user', text: 'find the build error' }),
+    row(1, { type: 'tool', tool: 'bash', input: '{"command":"npm test"}', output: longOutput, status: 'completed' }),
+    row(2, { text: 'Found the failure.' }),
+  ], '/data/opencode.db', T0)
+  assert.equal(session.agent, 'opencode')
+  assert.equal(session.runs.length, 0)
+  assert.deepEqual(session.events.map((e) => e.type), ['message', 'tool', 'message'])
+  const tool = session.events[1]
+  assert.equal(tool.type, 'tool')
+  if (tool.type === 'tool') assert.equal(tool.output, longOutput)
+})
 
 test('OpenCode skill tool starts a run and stops at its last event before the next request', () => {
   const rows = [
@@ -310,18 +345,24 @@ test('OpenCode sessions are read from its SQLite database', async (t) => {
     CREATE TABLE message (id TEXT PRIMARY KEY, data TEXT);
     CREATE TABLE part (id TEXT PRIMARY KEY, session_id TEXT, message_id TEXT, time_created INTEGER, data TEXT);
   `)
-  db.prepare('INSERT INTO session_v2 VALUES (?, ?)').run('s1', '/work/app')
+  const sessionRow = db.prepare('INSERT INTO session_v2 VALUES (?, ?)')
+  sessionRow.run('s1', '/work/app')
+  sessionRow.run('s2', '/work/plain')
   const message = db.prepare('INSERT INTO message VALUES (?, ?)')
   message.run('m1', JSON.stringify({ role: 'user' }))
   message.run('m2', JSON.stringify({ role: 'assistant', modelID: 'test-model', time: { completed: T0 + 3000 }, finish: 'stop', tokens: { input: 7, output: 3, cache: { read: 1, write: 0 } } }))
+  message.run('m3', JSON.stringify({ role: 'user' }))
   const part = db.prepare('INSERT INTO part VALUES (?, ?, ?, ?, ?)')
   part.run('p1', 's1', 'm1', T0, JSON.stringify({ type: 'text', text: 'make a chart' }))
   part.run('p2', 's1', 'm2', T0 + 1000, JSON.stringify({ type: 'tool', tool: 'skill', state: { status: 'completed', input: { name: 'charts' }, output: '# Charts', time: { start: T0 + 1000, end: T0 + 1100 } } }))
   part.run('p3', 's1', 'm2', T0 + 2000, JSON.stringify({ type: 'text', text: 'Chart created.' }))
+  part.run('p4', 's2', 'm3', T0 + 2000, JSON.stringify({ type: 'text', text: 'ordinary conversation without skills' }))
   db.close()
 
   const sessions = await loadOpenCodeDb(dbPath)
-  assert.equal(sessions?.length, 1)
+  assert.equal(sessions?.length, 2)
+  assert.equal(sessions?.find((s) => s.id === 's2')?.runs.length, 0)
+  assert.equal(sessions?.find((s) => s.id === 's2')?.events[0]?.type, 'message')
   const [run] = sessions![0].runs
   assert.equal(sessions![0].file, `${dbPath}#s1`)
   assert.equal(run.skill, 'charts')
@@ -329,6 +370,40 @@ test('OpenCode sessions are read from its SQLite database', async (t) => {
   assert.equal(run.loaded, '# Charts')
   assert.equal(run.result, 'Chart created.')
   assert.equal(run.model, 'test-model')
+})
+
+test('OpenCode reads ordinary sessions and skill runs across batch boundaries', async (t) => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'skill-trace-opencode-batches-'))
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  const dbPath = path.join(dir, 'opencode.db')
+  const db = new DatabaseSync(dbPath)
+  db.exec(`
+    CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT);
+    CREATE TABLE message (id TEXT PRIMARY KEY, data TEXT);
+    CREATE TABLE part (id TEXT PRIMARY KEY, session_id TEXT, message_id TEXT, time_created INTEGER, data TEXT);
+  `)
+  const sessionRow = db.prepare('INSERT INTO session_v2 VALUES (?, ?)')
+  const message = db.prepare('INSERT INTO message VALUES (?, ?)')
+  const part = db.prepare('INSERT INTO part VALUES (?, ?, ?, ?, ?)')
+  for (let i = 0; i < 21; i++) {
+    const id = `s${String(i).padStart(2, '0')}`
+    sessionRow.run(id, '/work/plain')
+    message.run(`m-${id}`, JSON.stringify({ role: 'user' }))
+    part.run(`p-${id}`, id, `m-${id}`, T0 + i * 1000, JSON.stringify({ type: 'text', text: `shared-keyword conversation ${i}` }))
+  }
+  message.run('m-skill', JSON.stringify({ role: 'assistant' }))
+  part.run('p-skill', 's20', 'm-skill', T0 + 21_000, JSON.stringify({
+    type: 'tool', tool: 'skill', state: { input: { name: 'charts' }, output: '# Charts', status: 'completed' },
+  }))
+  db.close()
+
+  const sessions = await loadOpenCodeDb(dbPath)
+  assert.equal(sessions?.length, 21)
+  assert.equal(new Set(sessions?.map((s) => s.id)).size, 21)
+  assert.equal(sessions?.find((s) => s.id === 's20')?.runs[0]?.skill, 'charts')
+  const matches = (sessions ?? []).reduce((n, s) => n + findSessionMatches(s.events, 'shared-keyword').total, 0)
+  assert.equal(matches, 21)
 })
 
 test('An OpenCode database that cannot be queried is reported once and yields null', async (t) => {
@@ -356,6 +431,25 @@ const piResult = (seconds: number, callId: string, text: string, durationMs = 10
   pi(seconds, { type: 'message', id: `r-${callId}`, parentId: null, message: { role: 'toolResult', toolCallId: callId, toolName: 'read', content: [{ type: 'text', text }], isError, durationMs } })
 const piHeader = (cwd: string) => pi(0, { type: 'session', version: 3, id: 'sess', cwd })
 const SKILL_BODY = '---\nname: review\ndescription: Review code.\n---\n# Review'
+
+test('a complete Pi conversation includes ordinary messages and untruncated tool output', () => {
+  const longOutput = `${'z'.repeat(20_100)} pi needle`
+  const { cwd, events } = parsePiConversation([
+    piHeader('/work/plain'),
+    piUser(1, 'u1', 'find the exception'),
+    piCall(2, 'a1', 'search', 'bash', { command: 'rg exception' }),
+    piResult(3, 'search', longOutput),
+    piText(4, 'a2', 'Found it.'),
+  ].join('\n'))
+  assert.equal(cwd, '/work/plain')
+  assert.deepEqual(events.map((e) => e.type), ['message', 'tool', 'message'])
+  const tool = events[1]
+  assert.equal(tool.type, 'tool')
+  if (tool.type === 'tool') {
+    assert.equal(tool.output, longOutput)
+    assert.equal(tool.end, T0 + 2100)
+  }
+})
 
 test('Pi SKILL.md read starts a run with tools, usage and reply', () => {
   const raw = [
@@ -469,7 +563,7 @@ test('A Pi session still open mid-tool-call is running when fresh and interrupte
   assert.equal(status(T0 - 180_000), 'interrupted')
 })
 
-test('loadPiSessions walks the sessions folders and prunes files without skill reads', async (t) => {
+test('loadPiSessions walks session folders, keeps ordinary sessions and prunes removed files', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'skill-trace-pi-'))
   t.after(() => fs.rm(dir, { recursive: true, force: true }))
   const used = path.join(dir, 'sessions', '--work-app--')

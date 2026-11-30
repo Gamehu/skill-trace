@@ -16,6 +16,7 @@ const { store } = await import('./store.ts')
 const T0 = Date.parse('2026-10-20T08:00:00Z')
 const at = (s: number) => new Date(T0 + s * 1000).toISOString()
 const claudeLog = path.join(home, '.claude', 'projects', 'app', 'claude-1.jsonl')
+const plainClaudeLog = path.join(home, '.claude', 'projects', 'plain', 'plain.jsonl')
 const codexLog = path.join(home, '.codex', 'sessions', '2026', '10', '20', 'rollout-1.jsonl')
 const piLog = path.join(home, '.pi', 'agent', 'sessions', '--work-app--', 'pi-1.jsonl')
 const opencodeDir = path.join(home, '.local', 'share', 'opencode')
@@ -24,6 +25,10 @@ const claudeRun = [
   { type: 'user', timestamp: at(0), uuid: 'u0', cwd: '/work/app', message: { role: 'user', content: 'tidy up' } },
   { type: 'assistant', timestamp: at(1), uuid: 'a1', message: { id: 'm1', role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Skill', input: { skill: 'mystery' } }], stop_reason: 'tool_use' } },
   { type: 'user', timestamp: at(2), uuid: 'u2', isMeta: true, message: { role: 'user', content: [{ type: 'text', text: 'Base directory for this skill: /gone/mystery\n\n# Mystery' }] } },
+]
+const plainClaudeRun = [
+  { type: 'user', timestamp: at(40), uuid: 'pu0', cwd: '/work/plain', message: { role: 'user', content: 'ordinary-needle without any skill' } },
+  { type: 'assistant', timestamp: at(41), uuid: 'pa0', message: { id: 'pm0', role: 'assistant', content: [{ type: 'text', text: 'A plain assistant reply.' }] } },
 ]
 const codexRun = (callId: string, s: number) => [
   { timestamp: at(s), type: 'response_item', payload: { type: 'message', role: 'user', content: [{ text: `request ${callId}` }] } },
@@ -38,9 +43,11 @@ const piRun = [
 ]
 
 await fs.mkdir(path.dirname(claudeLog), { recursive: true })
+await fs.mkdir(path.dirname(plainClaudeLog), { recursive: true })
 await fs.mkdir(path.dirname(codexLog), { recursive: true })
 await fs.mkdir(path.dirname(piLog), { recursive: true })
 await fs.writeFile(claudeLog, jsonl(claudeRun))
+await fs.writeFile(plainClaudeLog, jsonl(plainClaudeRun))
 await fs.writeFile(codexLog, jsonl(codexRun('c1', 10)))
 await fs.writeFile(piLog, jsonl(piRun))
 await loadSettings()
@@ -73,6 +80,19 @@ test('refreshing a Codex rollout reports its session only when its runs changed'
   assert.equal(store.listRuns({}).filter((r) => r.agent === 'codex').length, 2)
 })
 
+test('session search includes ordinary conversations and returns navigable detail matches', () => {
+  const result = store.listSessions({ query: 'ORDINARY-NEEDLE' })
+  assert.equal(result.totalSessions, 1)
+  assert.equal(result.totalMatches, 1)
+  assert.equal(result.sessions[0].session.id, 'claude-code:plain')
+  assert.equal(result.sessions[0].session.runCount, 0)
+  assert.equal(result.sessions[0].matches[0].field, 'text')
+  const detail = store.getSession('claude-code:plain', 'ordinary-needle')
+  assert.equal(detail?.events.length, 2)
+  assert.equal(detail?.matches[0].eventId, 'pu0')
+  assert.equal(store.listSessions({ query: 'ordinary-needle', scope: 'codex' }).totalSessions, 0)
+})
+
 test('refreshing a session replaces a run when text changes without a new event or timestamp', async () => {
   const source = store.sessionSource(codexLog)!
   const reply = (text: string) => JSON.stringify({ timestamp: at(22), type: 'response_item', payload: {
@@ -84,4 +104,15 @@ test('refreshing a session replaces a run when text changes without a new event 
   await fs.writeFile(codexLog, before.replace(reply('First answer'), reply('Revised answer')))
   assert.deepEqual(await store.refreshSession(source), ['rollout-1'])
   assert.equal(store.getRun('codex:rollout-1:c2:mystery')?.result, 'Revised answer')
+})
+
+test('a conversation-only refresh notifies search without changing skill runs', async () => {
+  const before = store.listRuns({}).length
+  await fs.appendFile(plainClaudeLog, jsonl([
+    { type: 'assistant', timestamp: at(42), uuid: 'pa1', message: { id: 'pm1', role: 'assistant', content: [{ type: 'text', text: 'later-keyword in an ordinary reply' }] } },
+  ]))
+  assert.deepEqual(await store.refreshSession({ agent: 'claude-code', file: plainClaudeLog }), ['plain'])
+  assert.equal(store.listRuns({}).length, before)
+  assert.equal(store.listSessions({ query: 'later-keyword' }).totalSessions, 1)
+  assert.equal(store.getSession('claude-code:plain', 'later-keyword')?.matches[0].eventId, 'pa1-t0')
 })
