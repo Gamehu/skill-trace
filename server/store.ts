@@ -506,8 +506,8 @@ function sessionSummary(s: ParsedSession): SessionSummary {
 }
 
 function stripRun(r: RunDetail): RunSummary {
-  const { events: _events, baseDir: _baseDir, loaded: _loaded, model: _model, input: _input, outcome: _outcome, ...summary } = r
-  return summary
+  const { events: _events, baseDir: _baseDir, loaded: _loaded, model: _model, input: _input, outcome: _outcome, audit: _audit, ...summary } = r
+  return { ...summary, audit: { total: r.audit.total, counts: r.audit.counts } }
 }
 
 /** Buckets runs into the last `days` local calendar days, oldest first. */

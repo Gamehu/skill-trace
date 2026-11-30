@@ -37,6 +37,7 @@ test('Codex SKILL.md read starts a run with following tools and answer', () => {
   assert.equal(runs[0].status, 'done')
   assert.equal(runs[0].toolCalls, 2)
   assert.equal(runs[0].result, 'Looks good.')
+  assert.deepEqual(runs[0].audit.coverage, ['instructions-unavailable', 'exec-opaque'])
   const tool = runs[0].events.find((e) => e.type === 'tool' && e.id === 'c2')
   assert.equal(tool?.type === 'tool' ? tool.output : null, 'one changed file')
 })
@@ -276,6 +277,7 @@ test('OpenCode counts the skill message tokens once and records files written by
   const [run] = parseOpenCodeRows(rows, '/data/opencode.db', T0, T0 + 3600_000)[0].runs
   assert.deepEqual(run.tokens, { input: 16, output: 5, cacheRead: 0, cacheWrite: 0 })
   assert.equal(run.filesChanged, 1)
+  assert.equal(run.audit.counts.low, 1)
   assert.deepEqual(run.outcome.files.map((file) => file.path), ['page.tsx'])
 })
 
@@ -477,6 +479,7 @@ test('Pi SKILL.md read starts a run with tools, usage and reply', () => {
   assert.equal(runs[0].tokens.input, 10)
   assert.equal(runs[0].tokens.output, 5)
   assert.match(runs[0].loaded ?? '', /name: review/)
+  assert.deepEqual(runs[0].audit.coverage, ['exec-opaque'])
   const read = runs[0].events.find((e) => e.type === 'tool' && e.id === 'read_0')
   const bash = runs[0].events.find((e) => e.type === 'tool' && e.id === 'bash_1')
   assert.equal(read?.type === 'tool' ? read.output : null, SKILL_BODY)

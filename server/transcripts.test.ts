@@ -57,6 +57,8 @@ test('a Skill tool call starts a run that collects the following steps until the
   assert.equal(run.errors, 1)
   assert.equal(run.endedAt - run.startedAt, 9000)
   assert.deepEqual(run.tokens, { input: 30, output: 15, cacheRead: 0, cacheWrite: 0 })
+  assert.equal(run.audit.total, 0)
+  assert.deepEqual(run.audit.coverage, ['exec-opaque'])
 
   const tools = run.events.filter((e) => e.type === 'tool')
   assert.deepEqual(

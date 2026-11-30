@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { RUNNING_GRACE_MS } from './config.ts'
+import { auditRun, emptyAudit } from './audit.ts'
 import type { AgentId, FileChange, HumanKind, RunDetail, RunStatus, RunTrigger, SessionEvent, TokenUsage, ToolKind, TraceEvent } from './types.ts'
 
 export interface ParsedSession {
@@ -340,6 +341,7 @@ export function newRun(start: RunStart): RunDetail {
     toolCalls: 0,
     errors: 0,
     tokens: emptyUsage(),
+    audit: emptyAudit(),
     shape: [],
     result: null,
     humanTurns: 0,
@@ -405,6 +407,7 @@ export function parseTranscript(
         : plainSummary(run.outcome.text)
     run.filesChanged = run.outcome.files.length
     run.humanTurns = run.events.filter((e) => e.type === 'ask' || e.type === 'plan' || e.type === 'human').length
+    run.audit = auditRun(run)
     // Slash commands without a loaded skill (e.g. /clear) are not skill runs.
     if (run.trigger === 'model' || run.baseDir) runs.push(run)
     active = null

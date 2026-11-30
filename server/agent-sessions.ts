@@ -3,6 +3,7 @@ import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { RUNNING_GRACE_MS } from './config.ts'
+import { auditRun } from './audit.ts'
 import { asksForInput, clip, firstLine, isShortAnswer, newRun, plainSummary, toolKind, toolShape, type ParsedSession } from './transcripts.ts'
 import type { FileChange, HumanKind, RunDetail, RunStatus, SessionEvent, TokenUsage, ToolKind, TraceEvent } from './types.ts'
 
@@ -92,6 +93,7 @@ function finish(run: RunDetail, status: RunStatus) {
   run.result = plainSummary(run.outcome.text)
   run.humanTurns = run.events.filter((e) => e.type === 'human').length
   run.filesChanged = run.outcome.files.length
+  run.audit = auditRun(run)
   run.shape = toolShape(run)
 }
 

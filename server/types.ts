@@ -106,6 +106,7 @@ export interface RunSummary {
   toolCalls: number
   errors: number
   tokens: TokenUsage
+  audit: AuditSummary
   // Compact shape of the run for list sparklines: [offsetMs, durationMs, kind]
   shape: [number, number, ToolKind][]
   /** First lines of the skill's final reply, plain text. */
@@ -123,6 +124,33 @@ export interface TokenUsage {
 }
 
 export type ToolKind = 'read' | 'write' | 'exec' | 'web' | 'mcp' | 'agent' | 'other'
+
+export type AuditCategory = 'design' | 'upload' | 'local-change' | 'sensitive-data' | 'network'
+export type AuditSeverity = 'high' | 'medium' | 'low'
+/** A tool call is not evidence of a completed side effect until its result was recorded. */
+export type AuditStatus = 'completed' | 'failed' | 'pending' | 'instruction'
+export type AuditCoverage = 'truncated' | 'instructions-unavailable' | 'exec-opaque' | 'mcp-opaque'
+
+export interface AuditFinding {
+  id: string
+  category: AuditCategory
+  severity: AuditSeverity
+  status: AuditStatus
+  title: string
+  reason: string
+  eventIds: string[]
+  excerpt: string
+}
+
+export interface AuditSummary {
+  total: number
+  counts: Record<AuditSeverity, number>
+}
+
+export interface AuditReport extends AuditSummary {
+  findings: AuditFinding[]
+  coverage: AuditCoverage[]
+}
 
 export type TraceEvent =
   | {
@@ -171,6 +199,7 @@ export interface FileChange {
 }
 
 export interface RunDetail extends RunSummary {
+  audit: AuditReport
   /** The full text of the request that led to the skill. */
   input: string | null
   outcome: {

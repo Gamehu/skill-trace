@@ -80,6 +80,14 @@ test('refreshing a Codex rollout reports its session only when its runs changed'
   assert.equal(store.listRuns({}).filter((r) => r.agent === 'codex').length, 2)
 })
 
+test('run lists carry only audit summaries while run details retain evidence', () => {
+  const summary = store.listRuns({})[0]
+  const detail = store.getRun(summary.id)
+  assert.deepEqual(Object.keys(summary.audit).sort(), ['counts', 'total'])
+  assert.equal(summary.audit.total, detail?.audit.total)
+  assert.ok(Array.isArray(detail?.audit.findings))
+})
+
 test('session search includes ordinary conversations and returns navigable detail matches', () => {
   const result = store.listSessions({ query: 'ORDINARY-NEEDLE' })
   assert.equal(result.totalSessions, 1)
