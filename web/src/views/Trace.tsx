@@ -6,14 +6,15 @@ import { Empty, PageHeader, Segmented, StatusPill } from '../components/ui.tsx'
 import { useApi, useNow } from '../lib/api.ts'
 import { agentLabel } from '../lib/agents.ts'
 import { compact, dateTime, duration, shortId } from '../lib/format.ts'
+import { AuditReview } from './trace/Audit.tsx'
 import { buildItems, isHumanItem, jumpTo } from './trace/items.ts'
 import { Glance, Replay } from './trace/Replay.tsx'
 import { SignalStrip } from './trace/SignalStrip.tsx'
 import { Inspector, Legend, Waterfall, type Row } from './trace/Timeline.tsx'
 
-type Tab = 'replay' | 'timeline'
+type Tab = 'replay' | 'timeline' | 'review'
 
-const initialTab = (): Tab => (location.hash === '#timeline' ? 'timeline' : 'replay')
+const initialTab = (): Tab => (location.hash === '#timeline' ? 'timeline' : location.hash === '#review' ? 'review' : 'replay')
 
 function Fact({ value, label, tone }: { value: string | number; label: string; tone?: string }) {
   return (
@@ -34,7 +35,7 @@ export function TraceView({ id }: { id: string }) {
   const items = useMemo(() => (run ? buildItems(run) : []), [run])
 
   useEffect(() => {
-    history.replaceState(null, '', tab === 'timeline' ? '#timeline' : location.pathname)
+    history.replaceState(null, '', tab === 'timeline' ? '#timeline' : tab === 'review' ? '#review' : location.pathname)
   }, [tab])
 
   // Playback: reveal one item at a time, lingering on the moments where the person took part.
@@ -62,6 +63,7 @@ export function TraceView({ id }: { id: string }) {
   /** Jump to a step or moment: in Replay scroll to the item holding it, in Timeline select its row. */
   const pick = (eventId: string) => {
     if (tab === 'timeline') return setSelected(eventId)
+    if (tab === 'review') setTab('replay')
     const item = items.find((it) => it.id === eventId || (it.kind === 'work' && it.steps.some((s) => s.id === eventId)))
     setVisible(null)
     requestAnimationFrame(() => jumpTo(item?.id ?? eventId))
@@ -119,6 +121,7 @@ export function TraceView({ id }: { id: string }) {
               options={[
                 { value: 'replay', label: 'Replay' },
                 { value: 'timeline', label: 'Timeline' },
+                { value: 'review', label: 'Review', count: run.audit.total },
               ]}
             />
             <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1">
@@ -156,7 +159,9 @@ export function TraceView({ id }: { id: string }) {
       </div>
 
       <div className="px-6 sm:px-10">
-        {tab === 'replay' ? (
+        {tab === 'review' ? (
+          <AuditReview audit={run.audit} onPick={pick} />
+        ) : tab === 'replay' ? (
           <div className="grid gap-8 pt-4 xl:grid-cols-[minmax(0,1fr)_300px]">
             <div className="min-w-0 max-w-4xl">
               <Replay run={run} items={items} now={now} live={live} visible={visible} />

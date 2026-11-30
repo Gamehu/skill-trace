@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Link, useLocation } from 'wouter'
 import type { RunStatus, RunSummary } from '../../../server/types.ts'
+import { AuditBadge } from '../components/Audit.tsx'
 import { Shape } from '../components/Shape.tsx'
 import { AgentTag, ScopeTabs } from '../components/Scope.tsx'
 import { Empty, FilterChips, PageHeader, SearchInput, StatusDot } from '../components/ui.tsx'
@@ -20,7 +21,7 @@ export function RunTable({ runs, showSkill = true }: RunTableProps) {
   const th = 'label py-3 font-normal'
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[860px] text-left">
+      <table className="w-full min-w-[980px] text-left">
         <thead>
           <tr className="border-b border-line">
             <th className={`${th} w-10 pl-6`}>
@@ -31,6 +32,7 @@ export function RunTable({ runs, showSkill = true }: RunTableProps) {
             <th className={`${th} w-20 whitespace-nowrap px-3 text-center`} title="How many times you stepped in: answered a question, reviewed a plan, replied, declined or interrupted">
               By you
             </th>
+            <th className={`${th} w-24 whitespace-nowrap px-3`} title="High/medium findings are flags needing review; low findings are notes. Signals are heuristic, not confirmed incidents.">Review</th>
             <th className={`${th} w-40 whitespace-nowrap px-3`} title="Each bar is a tool call, placed by when it ran and colored by kind. Hover a row's strip for the breakdown.">
               Steps over time
             </th>
@@ -68,9 +70,9 @@ export function RunTable({ runs, showSkill = true }: RunTableProps) {
                   <Link href={`/runs/${r.id}`} onClick={(e) => e.stopPropagation()} className="block truncate text-fg hover:underline hover:decoration-line-strong hover:underline-offset-4">
                     {r.prompt ?? <span className="text-faint">—</span>}
                   </Link>
-                  <span className="mt-0.5 flex items-center gap-1.5 text-[12px]">
+                  <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[12px]">
                     <span className={r.status === 'waiting' ? 'text-signal' : 'text-faint'}>↳</span>
-                    <span className={`truncate ${r.status === 'waiting' ? 'text-signal' : 'text-muted'}`}>
+                    <span className={`min-w-0 truncate ${r.status === 'waiting' ? 'text-signal' : 'text-muted'}`}>
                       {r.status === 'running' ? 'Working…' : r.status === 'waiting' ? `Waiting for you${r.result ? ` · ${r.result}` : ''}` : (r.result ?? 'No closing reply')}
                     </span>
                     {r.filesChanged > 0 && r.status !== 'running' && (
@@ -91,6 +93,7 @@ export function RunTable({ runs, showSkill = true }: RunTableProps) {
                     <span className="text-faint">·</span>
                   )}
                 </td>
+                <td className="px-3 py-3.5"><AuditBadge audit={r.audit} /></td>
                 <td className="px-3 py-3.5">
                   <Shape run={r} now={now} />
                 </td>
@@ -122,6 +125,7 @@ export function RunsView() {
   const [scope] = useScope()
   const { data, error } = useApi<RunSummary[]>(scoped('/api/runs', scope))
   const [status, setStatus] = useState<'all' | RunStatus>('all')
+  const [auditFilter, setAuditFilter] = useState<'all' | 'attention' | 'findings' | 'none'>('all')
   const [q, setQ] = useState('')
 
   const counts = useMemo(() => {
@@ -133,13 +137,27 @@ export function RunsView() {
     return c
   }, [data])
 
+  const auditCounts = useMemo(() => {
+    const c = { all: data?.length ?? 0, attention: 0, findings: 0, none: 0 }
+    for (const run of data ?? []) {
+      if (run.audit.counts.high + run.audit.counts.medium > 0) c.attention++
+      if (run.audit.total > 0) c.findings++
+      else c.none++
+    }
+    return c
+  }, [data])
+
   if (error) return <Empty title="Could not load runs.">{error}</Empty>
   if (!data) return null
 
   const needle = q.toLowerCase()
-  const rows = data.filter(
-    (r) => (status === 'all' || r.status === status) && (!q || `${r.skill} ${r.prompt ?? ''} ${r.result ?? ''} ${r.project}`.toLowerCase().includes(needle)),
-  )
+  const rows = data.filter((r) => {
+    const auditMatches = auditFilter === 'all' ||
+      (auditFilter === 'attention' ? r.audit.counts.high + r.audit.counts.medium > 0
+        : auditFilter === 'findings' ? r.audit.total > 0 : r.audit.total === 0)
+    return (status === 'all' || r.status === status) && auditMatches &&
+      (!q || `${r.skill} ${r.prompt ?? ''} ${r.result ?? ''} ${r.project}`.toLowerCase().includes(needle))
+  })
 
   return (
     <>
@@ -155,15 +173,28 @@ export function RunsView() {
       <div className="rise space-y-4 px-6 pb-4 sm:px-10" style={{ ['--i' as string]: 1 }}>
         <ScopeTabs count="runs" />
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <FilterChips
-            label="Status"
-            value={status}
-            onChange={setStatus}
-            options={[
-              { value: 'all', label: 'All', count: counts.all },
-              ...STATUSES.map(([value, label]) => ({ value, label, count: counts[value], dot: <StatusDot status={value} still /> })),
-            ]}
-          />
+          <div className="flex flex-wrap items-center gap-3">
+            <FilterChips
+              label="Status"
+              value={status}
+              onChange={setStatus}
+              options={[
+                { value: 'all', label: 'All', count: counts.all },
+                ...STATUSES.map(([value, label]) => ({ value, label, count: counts[value], dot: <StatusDot status={value} still /> })),
+              ]}
+            />
+            <FilterChips
+              label="Security review"
+              value={auditFilter}
+              onChange={setAuditFilter}
+              options={[
+                { value: 'all', label: 'All reviews', count: auditCounts.all },
+                { value: 'attention', label: 'Needs review', count: auditCounts.attention },
+                { value: 'findings', label: 'Any findings', count: auditCounts.findings },
+                { value: 'none', label: 'No signals', count: auditCounts.none },
+              ]}
+            />
+          </div>
           <SearchInput value={q} onChange={setQ} placeholder="Skill, request, result or project" />
         </div>
       </div>

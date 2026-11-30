@@ -32,6 +32,12 @@ skill-trace answers them from the session logs your agent already writes. Each s
 
 The **Sessions** view searches complete Claude Code, Codex, OpenCode and Pi conversations, including sessions that never loaded a skill. Search user messages, assistant replies, tool names, inputs and outputs with a case-insensitive literal keyword. Results are grouped by session; opening one jumps to the matching event and field, highlights every occurrence, and offers previous/next navigation. With no keyword, Sessions lists your recent conversations.
 
+### Review skill instructions and recorded behavior for risk
+
+Each skill run gets a local **Review**: deterministic rules inspect the instructions loaded by that run and its recorded tool calls for concealed activity, sensitive-data access, code/file uploads, outbound submissions, and local or destructive modifications. Runs can be filtered by findings. Every finding links back to its recorded step and distinguishes completed, failed, pending and instruction-only evidence.
+
+Review is advisory, not a sandbox or a safety guarantee. Shell subprocesses, MCP internals and truncated fields are blind spots, shown explicitly in the Review tab. Nothing is executed, decoded or sent to an external service for analysis; no risk signals means only that the retained records matched no rule.
+
 ### Replay a run from input to outcome
 
 Every run reads as three chapters: **what you asked**, **how it went**, and **what it delivered**. Tool calls fold into groups you can open to see each step's full input and output. **Play it back** replays the run step by step.
@@ -140,8 +146,9 @@ flowchart LR
 1. **Find skills.** Every enabled tool's skill folders are scanned for `SKILL.md`, along with project-level folders (`.claude/skills`, `.codex/skills`, `.opencode/skills`, `.pi/skills`, `.agents/skills`) of the projects you work in. A skill reachable through several paths, for example a symlink shared between tools, is listed once with every tag.
 2. **Index conversations.** Complete message and tool events are kept separately from skill runs, so Sessions also includes ordinary conversations. Keyword search is local and scans the recorded text in memory; no search service or additional index file is created.
 3. **Find runs.** A run starts when the agent loads a skill (or you type `/skill-name`) and ends at the next skill or at a request unrelated to it. Replies that answer the skill stay in the run: after Claude asks a question, or when the reply is a short answer such as "yes" or "2". So do messages typed while it works and instructions after an interruption.
-4. **Read the outcome.** The final reply is what Claude wrote after its last action. Files come from its `Write` and `Edit` calls.
-5. **Stay live.** Folders are watched with native recursive file watching, and changes reach open pages over Server-Sent Events.
+4. **Review risk.** When a run finishes parsing, the same local rule engine reviews its loaded instructions and normalized tool events. Summaries stay compact in run lists; full evidence remains in the run detail.
+5. **Read the outcome.** The final reply is what Claude wrote after its last action. Files come from its `Write` and `Edit` calls.
+6. **Stay live.** Folders are watched with native recursive file watching, and changes reach open pages over Server-Sent Events.
 
 ## Supported tools
 
@@ -204,7 +211,7 @@ Check the agent's session folder in **Settings**. Codex needs recorded `SKILL.md
 ```bash
 npm run dev        # UI with hot reload on :5173, API restarting on change
 npm run demo       # seeded demo data with one live session
-npm test           # conversation parsing, search, run boundaries, settings
+npm test           # conversation parsing, search, security review, run boundaries, settings
 npm run typecheck
 ```
 
